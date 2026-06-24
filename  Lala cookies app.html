@@ -1,0 +1,2177 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Lala Cookies — Gestión de Personal</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🍪</text></svg>">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{background:#F9F3F0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    @media print{nav,button{display:none!important}#print-area{box-shadow:none!important}}
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    const { useState, useMemo, useEffect } = React;
+    const jsxSource = `
+// ─── TOKENS ──────────────────────────────────────────────────────────────────
+const C = {
+  bg:"#F9F3F0", surface:"#FFFFFF", panel:"#FEF8F5",
+  rose:"#D4727A", rosePale:"#F5DDE0", roseDeep:"#A84850",
+  choco:"#2C1810", chocoMid:"#5C3828",
+  tan:"#C8955A", tanPale:"#FDF0DC",
+  green:"#3D8A68", greenPale:"#DCF0E6",
+  amber:"#C07830", amberPale:"#FFF3DC",
+  purple:"#6B5BCD", purplePale:"#EEEAFF",
+  muted:"#9A7868", border:"#EDE0D8", text:"#1E0E08",
+  red:"#C0392B", redPale:"#FDECEA",
+};
+
+const DAYS      = ["Dom","Lun","Mar","Mié","Jue","Vie","Sáb"];
+const DAYS_FULL = ["Domingo","Lunes","Martes","Miércoles","Jueves","Viernes","Sábado"];
+const MONTHS    = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+
+const MAX_H = 42; // horas semana por empleado
+
+// Intensidades calendario
+const INTENSIDAD = [
+  { id:"fuerte",  label:"Día fuerte",  emoji:"🔥", color:"#D4727A", bg:"#FDECEA" },
+  { id:"normal",  label:"Día normal",  emoji:"😊", color:"#3D8A68", bg:"#DCF0E6" },
+  { id:"suave",   label:"Día suave",   emoji:"🧊", color:"#5878C8", bg:"#EEF2FF" },
+  { id:"evento",  label:"Evento",      emoji:"🎉", color:"#6B5BCD", bg:"#EEEAFF" },
+  { id:"festivo", label:"Festivo",     emoji:"🎊", color:"#C8955A", bg:"#FDF0DC" },
+];
+
+// Festivos Colombia 2025 por defecto (MM-DD)
+const DEFAULT_FESTIVOS = [
+  "01-01","01-06","03-24","04-17","04-18","05-01","06-02","06-23","06-30",
+  "07-20","08-07","08-18","10-13","11-03","11-17","12-08","12-25"
+];
+
+const defaultLegal = {
+  salarioMinimo: 1300000,
+  jornadaInicio: "11:00",   // hora inicio turno oficial
+  jornadaFin:    "19:00",   // hora fin turno oficial
+  horasJornada:  7,          // horas efectivas sin almuerzo
+  horaNocturnaInicio: 21,
+  horaNocturnaFin:    6,
+  recargo_nocturno_pct:          35,
+  recargo_dominical_pct:         75,
+  recargo_extra_diurno_pct:      25,
+  recargo_extra_nocturno_pct:    75,
+  recargo_extra_dominical_pct:  100,
+  recargo_extra_dom_noct_pct:   150,
+  festivos: DEFAULT_FESTIVOS,
+};
+
+const defaultEmployees = [
+  { id:1, nombre:"María García",  cargo:"Pastelera Senior", salarioBase:1800000, color:"#D4727A" },
+  { id:2, nombre:"Carlos López",  cargo:"Ayudante",          salarioBase:1300000, color:"#5878C8" },
+  { id:3, nombre:"Ana Martínez",  cargo:"Decoradora",        salarioBase:1600000, color:"#3D8A68" },
+  { id:4, nombre:"Luis Pérez",    cargo:"Vendedor",          salarioBase:1400000, color:"#C8955A" },
+];
+
+const defaultNeeds = [
+  { dia:0, label:"Domingo",   min:2, max:3 },
+  { dia:1, label:"Lunes",     min:1, max:2 },
+  { dia:2, label:"Martes",    min:1, max:2 },
+  { dia:3, label:"Miércoles", min:2, max:3 },
+  { dia:4, label:"Jueves",    min:2, max:3 },
+  { dia:5, label:"Viernes",   min:2, max:3 },
+  { dia:6, label:"Sábado",    min:3, max:4 },
+];
+
+// ─── CÁLCULO AUTOMÁTICO DE RECARGOS ──────────────────────────────────────────
+// Dado un horario (entrada, salida como "HH:MM"), la fecha real y la configuración legal,
+// calcula cuántas horas caen en cada tipo de recargo y el pago total.
+function parseTime(t) { const [h,m]=t.split(":").map(Number); return h+m/60; }
+function fmtTime(h) {
+  const hh=Math.floor(h)%24, mm=Math.round((h%1)*60);
+  return \`\${String(hh).padStart(2,"0")}:\${String(mm).padStart(2,"0")}\`;
+}
+
+function isFestivo(date, festivos=[]) {
+  const mm=String(date.getMonth()+1).padStart(2,"0");
+  const dd=String(date.getDate()).padStart(2,"0");
+  return festivos.includes(\`\${mm}-\${dd}\`);
+}
+
+function calcRecargos(entrada, salida, date, legal, salarioBase) {
+  const vH = Math.round(salarioBase / 240);
+  const esDomOFestivo = date.getDay()===0 || isFestivo(date, legal.festivos||[]);
+  const nIni = legal.horaNocturnaInicio; // ej 21
+  const nFin = legal.horaNocturnaFin;   // ej 6
+  const jornada = legal.horasJornada || 7;
+
+  const iniF = parseTime(entrada);
+  let finF = parseTime(salida);
+  if(finF <= iniF) finF += 24; // turno que cruza medianoche
+  const totalH = finF - iniF;
+
+  // Categorías acumuladoras (en horas)
+  let hOrd=0, hNoct=0, hDom=0, hDomNoct=0;
+  let hXDia=0, hXNoct=0, hXDom=0, hXDomNoct=0;
+
+  const paso = 1/60; // minuto a minuto para precisión
+  let worked = 0;
+  for(let t=iniF; t<finF-0.001; t+=paso) {
+    worked += paso;
+    const tMod = t % 24;
+    const esNoche = nIni > nFin
+      ? (tMod >= nIni || tMod < nFin)
+      : (tMod >= nIni && tMod < nFin);
+    const esExtra = (t - iniF) >= jornada;
+
+    if(esDomOFestivo) {
+      if(esExtra) { if(esNoche) hXDomNoct+=paso; else hXDom+=paso; }
+      else         { if(esNoche) hDomNoct+=paso; else hDom+=paso; }
+    } else {
+      if(esExtra) { if(esNoche) hXNoct+=paso; else hXDia+=paso; }
+      else         { if(esNoche) hNoct+=paso; else hOrd+=paso; }
+    }
+  }
+
+  const r = legal;
+  const pago =
+    hOrd     * vH * 1 +
+    hNoct    * vH * (1 + r.recargo_nocturno_pct/100) +
+    hDom     * vH * (1 + r.recargo_dominical_pct/100) +
+    hDomNoct * vH * (1 + r.recargo_dominical_pct/100 + r.recargo_nocturno_pct/100) +
+    hXDia    * vH * (1 + r.recargo_extra_diurno_pct/100) +
+    hXNoct   * vH * (1 + r.recargo_extra_nocturno_pct/100) +
+    hXDom    * vH * (1 + r.recargo_extra_dominical_pct/100) +
+    hXDomNoct* vH * (1 + r.recargo_extra_dom_noct_pct/100);
+
+  // Cobertura del turno oficial
+  const ofIni = parseTime(legal.jornadaInicio||"11:00");
+  const ofFin = parseTime(legal.jornadaFin||"19:00");
+  const cubreInicio = iniF <= ofIni;
+  const cubreFin    = finF >= ofFin;
+  const cubreTotal  = cubreInicio && cubreFin;
+
+  return {
+    totalH, hOrd, hNoct, hDom, hDomNoct, hXDia, hXNoct, hXDom, hXDomNoct,
+    pago: Math.round(pago),
+    vH, esDomOFestivo,
+    cubreInicio, cubreFin, cubreTotal,
+    resumen: buildResumen(hOrd,hNoct,hDom,hDomNoct,hXDia,hXNoct,hXDom,hXDomNoct),
+  };
+}
+
+function buildResumen(hOrd,hNoct,hDom,hDomNoct,hXDia,hXNoct,hXDom,hXDomNoct) {
+  const items=[];
+  if(hOrd>0.01)     items.push({emoji:"☀️", label:"Ordinario",            h:hOrd,    color:C.green  });
+  if(hNoct>0.01)    items.push({emoji:"🌙", label:"Nocturno +35%",        h:hNoct,   color:C.purple });
+  if(hDom>0.01)     items.push({emoji:"🌟", label:"Dominical +75%",       h:hDom,    color:C.tan    });
+  if(hDomNoct>0.01) items.push({emoji:"🌟🌙",label:"Dom. nocturno +110%", h:hDomNoct,color:C.amber  });
+  if(hXDia>0.01)    items.push({emoji:"⚡", label:"Extra diurno +25%",    h:hXDia,   color:C.amber  });
+  if(hXNoct>0.01)   items.push({emoji:"⚡🌙",label:"Extra nocturno +75%", h:hXNoct,  color:C.amber  });
+  if(hXDom>0.01)    items.push({emoji:"⚡🌟",label:"Extra domin. +100%",  h:hXDom,   color:C.rose   });
+  if(hXDomNoct>0.01)items.push({emoji:"⚡🌟🌙",label:"Extra dom.noct +150%",h:hXDomNoct,color:C.red});
+  return items;
+}
+
+// ─── HELPERS ─────────────────────────────────────────────────────────────────
+const fmt     = n => new Intl.NumberFormat("es-CO",{style:"currency",currency:"COP",maximumFractionDigits:0}).format(n);
+const fmtHr   = h => { if(!h||h<0.001) return "0h"; const hh=Math.floor(h),mm=Math.round((h%1)*60); return mm?\`\${hh}h \${mm}m\`:\`\${hh}h\`; };
+const dateKey = d => \`\${d.getFullYear()}-\${String(d.getMonth()+1).padStart(2,"0")}-\${String(d.getDate()).padStart(2,"0")}\`;
+
+function getQuincena(date) {
+  const d=new Date(date),day=d.getDate(),m=d.getMonth(),y=d.getFullYear();
+  if(day<=15) return { label:\`1–15 \${MONTHS[m]}\`, pago:new Date(y,m,15) };
+  const ul=new Date(y,m+1,0).getDate();
+  return { label:\`16–\${ul} \${MONTHS[m]}\`, pago:new Date(y,m,ul) };
+}
+function getSundayOf(d) { const x=new Date(d); x.setHours(0,0,0,0); x.setDate(x.getDate()-x.getDay()); return x; }
+function getDaysInMonth(y,m) { return new Date(y,m+1,0).getDate(); }
+function firstDayOfMonth(y,m) { return new Date(y,m,1).getDay(); }
+
+
+// ─── EXPORT & BACKUP ─────────────────────────────────────────────────────────
+function downloadBlob(content, filename, mime="text/plain") {
+  const blob = new Blob([content], { type: mime });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function backupJSON(state) {
+  const data = JSON.stringify({ ...state, _v: 2, _ts: new Date().toISOString() }, null, 2);
+  downloadBlob(data, \`lala-cookies-backup-\${dateKey(new Date())}.json\`, "application/json");
+}
+
+function generateWeekHTML(week, weekData, employees, legal, calData, needs) {
+  const DAYS_H = ["Dom","Lun","Mar","Mié","Jue","Vie","Sáb"];
+  const sun = new Date(week.sunday);
+  const sat = new Date(week.sunday); sat.setDate(sat.getDate()+6);
+  const label = \`\${sun.getDate()}/\${sun.getMonth()+1} – \${sat.getDate()}/\${sat.getMonth()+1}\`;
+  const wd = weekData.filter(c=>c.weekId===week.id);
+  const vH = emp => Math.round(emp.salarioBase/240);
+  let totalNomina = 0;
+
+  const rows = employees.map(emp => {
+    let hTotal = 0, pagTotal = 0;
+    const cells = DAYS_H.map((_,dia) => {
+      const c = wd.find(x=>x.empId===emp.id&&x.dia===dia);
+      if (!c || c.estado !== "work") return \`<td style="background:#f9f9f9;text-align:center;color:#ccc;font-size:12px;">—</td>\`;
+      const date = new Date(week.sunday); date.setDate(date.getDate()+dia);
+      let h=7, pago=0, tag="", color="#3D8A68";
+      try {
+        const r = calcRecargos(c.entrada||"11:00", c.salida||"19:00", date, legal, emp.salarioBase);
+        h = r.totalH; pago = r.pago;
+        const isDom = r.esDomOFestivo;
+        const hasX = (r.hXDia+r.hXNoct+r.hXDom+r.hXDomNoct)>0.01;
+        const hasN = (r.hNoct+r.hDomNoct)>0.01;
+        color = isDom ? "#C8955A" : hasX ? "#C07830" : "#3D8A68";
+        tag = isDom?"🌟":hasX?"⚡":hasN?"🌙":"";
+      } catch {}
+      hTotal += h; pagTotal += pago;
+      const entrada = c.entrada||"11:00", salida = c.salida||"19:00";
+      return \`<td style="background:\${color}18;border:1.5px solid \${color}44;border-radius:8px;text-align:center;padding:8px 4px;">
+        <div style="font-size:14px;">\${tag||"✅"}</div>
+        <div style="font-size:11px;font-weight:700;color:\${color}">\${entrada}–\${salida}</div>
+        <div style="font-size:10px;color:#666">\${h.toFixed(1)}h</div>
+        <div style="font-size:10px;font-weight:700;color:\${color}">\${new Intl.NumberFormat("es-CO",{style:"currency",currency:"COP",maximumFractionDigits:0}).format(pago)}</div>
+      </td>\`;
+    });
+    totalNomina += pagTotal;
+    return \`<tr>
+      <td style="padding:10px 12px;border-right:2px solid #EDE0D8;background:#FEF8F5;">
+        <div style="display:flex;align-items:center;gap:8px">
+          <div style="width:32px;height:32px;border-radius:8px;background:\${emp.color}22;border:2px solid \${emp.color};display:flex;align-items:center;justify-content:center;font-weight:900;color:\${emp.color};font-size:16px;">\${emp.nombre[0]}</div>
+          <div><div style="font-weight:700;color:#2C1810;font-size:13px;">\${emp.nombre}</div><div style="font-size:11px;color:#9A7868">\${emp.cargo}</div></div>
+        </div>
+        <div style="margin-top:6px;font-size:11px;color:#9A7868">\${hTotal.toFixed(1)}h · \${new Intl.NumberFormat("es-CO",{style:"currency",currency:"COP",maximumFractionDigits:0}).format(pagTotal)}</div>
+      </td>
+      \${cells.join("")}
+    </tr>\`;
+  }).join("");
+
+  const dayHeaders = DAYS_H.map((d,i) => {
+    const date = new Date(week.sunday); date.setDate(date.getDate()+i);
+    const isDom = i===0;
+    const fst = isFestivo(date, legal.festivos||[]);
+    const calDay = calData[dateKey(date)];
+    const intMap = {fuerte:"🔥",normal:"😊",suave:"🧊",evento:"🎉",festivo:"🎊"};
+    const int = calDay ? intMap[calDay.intensidad]||"" : "";
+    return \`<th style="text-align:center;padding:10px 6px;font-size:12px;font-weight:700;color:\${isDom||fst?"#C8955A":"#5C3828"};background:\${isDom?"#FDF0DC44":"#FEF8F5"};">
+      <div>\${d} \${int}</div>
+      <div style="font-size:10px;font-weight:400;color:#9A7868">\${date.getDate()}/\${date.getMonth()+1}</div>
+      \${fst?"<div style=\\"font-size:9px;color:#C8955A;font-weight:700\\">Festivo</div>":""}
+    </th>\`;
+  }).join("");
+
+  return \`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
+  <title>Horario Semanal — \${week.label} — Lala Cookies</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { font-family:'Inter',system-ui,sans-serif; background:#F9F3F0; color:#1E0E08; padding:32px 24px; }
+    .page { max-width:1100px; margin:0 auto; }
+    .header { display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:28px; border-bottom:3px solid #D4727A; padding-bottom:18px; }
+    .brand { display:flex; align-items:center; gap:12px; }
+    .logo { width:48px; height:48px; border-radius:14px; background:linear-gradient(135deg,#D4727A,#A84850); display:flex; align-items:center; justify-content:center; font-size:28px; }
+    h1 { font-size:28px; font-weight:900; color:#2C1810; }
+    .subtitle { font-size:14px; color:#9A7868; margin-top:4px; }
+    .meta { text-align:right; }
+    .meta .period { font-size:18px; font-weight:700; color:#2C1810; }
+    .meta .date { font-size:12px; color:#9A7868; margin-top:4px; }
+    table { width:100%; border-collapse:separate; border-spacing:4px; background:#fff; border-radius:16px; padding:8px; box-shadow:0 2px 20px rgba(0,0,0,0.06); }
+    th { vertical-align:top; }
+    td { vertical-align:middle; }
+    tr:not(:last-child) td { border-bottom:1px solid #EDE0D8; }
+    .total-bar { margin-top:20px; background:linear-gradient(135deg,#2C1810,#5C3828); border-radius:14px; padding:18px 24px; color:#fff; display:flex; justify-content:space-between; align-items:center; }
+    .total-bar .label { font-size:13px; opacity:.6; font-weight:700; letter-spacing:1px; }
+    .total-bar .amount { font-size:32px; font-weight:900; color:#FDF0DC; }
+    .legend { margin-top:16px; display:flex; gap:16px; flex-wrap:wrap; padding:14px 16px; background:#fff; border-radius:12px; }
+    .legend-item { display:flex; align-items:center; gap:6px; font-size:12px; color:#5C3828; }
+    .footer { margin-top:24px; text-align:center; font-size:11px; color:#C8C0B8; }
+    @media print { body { background:#fff; padding:16px; } .total-bar { -webkit-print-color-adjust:exact; print-color-adjust:exact; } }
+  </style></head><body>
+  <div class="page">
+    <div class="header">
+      <div class="brand">
+        <div class="logo">🍪</div>
+        <div><h1>Lala Cookies</h1><div class="subtitle">Horario Semanal de Personal</div></div>
+      </div>
+      <div class="meta">
+        <div class="period">📅 \${week.label}</div>
+        <div class="date">\${label} · Generado \${new Date().toLocaleDateString("es-CO")}</div>
+      </div>
+    </div>
+    <table>
+      <thead><tr>
+        <th style="text-align:left;padding:10px 12px;font-size:11px;font-weight:700;color:#9A7868;background:#FEF8F5;border-radius:8px;">EMPLEADO</th>
+        \${dayHeaders}
+      </tr></thead>
+      <tbody>\${rows}</tbody>
+    </table>
+    <div class="total-bar">
+      <div><div class="label">NÓMINA ESTIMADA SEMANA</div><div class="amount">\${new Intl.NumberFormat("es-CO",{style:"currency",currency:"COP",maximumFractionDigits:0}).format(totalNomina)}</div></div>
+      <div style="text-align:right"><div class="label">TURNO OFICIAL</div><div style="font-size:18px;font-weight:700;color:#FDF0DC">\${legal.jornadaInicio||"11:00"} – \${legal.jornadaFin||"19:00"}</div></div>
+    </div>
+    <div class="legend">
+      <div class="legend-item">✅ Turno ordinario</div>
+      <div class="legend-item">🌟 Dominical/Festivo +\${legal.recargo_dominical_pct}%</div>
+      <div class="legend-item">🌙 Nocturno +\${legal.recargo_nocturno_pct}%</div>
+      <div class="legend-item">⚡ Hora extra</div>
+      <div class="legend-item">😴 Día libre</div>
+    </div>
+    <div class="footer">Lala Cookies · Gestión de Personal · \${new Date().toLocaleString("es-CO")}</div>
+  </div></body></html>\`;
+}
+
+function generateQuincenaHTML(employees, allWeekData, legal, quincena) {
+  const fmtCOP = n => new Intl.NumberFormat("es-CO",{style:"currency",currency:"COP",maximumFractionDigits:0}).format(n);
+  const RECARGO_LABELS = [
+    {k:"hOrd",     l:"Horas ordinarias",         pct:0},
+    {k:"hNoct",    l:"Horas nocturnas",           pct:legal.recargo_nocturno_pct},
+    {k:"hDom",     l:"Horas dominicales",         pct:legal.recargo_dominical_pct},
+    {k:"hDomNoct", l:"Horas dom. nocturnas",      pct:legal.recargo_dominical_pct+legal.recargo_nocturno_pct},
+    {k:"hXDia",    l:"Horas extra diurnas",       pct:legal.recargo_extra_diurno_pct},
+    {k:"hXNoct",   l:"Horas extra nocturnas",     pct:legal.recargo_extra_nocturno_pct},
+    {k:"hXDom",    l:"Horas extra dominicales",   pct:legal.recargo_extra_dominical_pct},
+    {k:"hXDomNoct",l:"Horas extra dom. nocturnas",pct:legal.recargo_extra_dom_noct_pct},
+  ];
+
+  let grandTotal = 0;
+  const empRows = employees.map(emp => {
+    const myWork = allWeekData.filter(c=>c.empId===emp.id&&c.estado==="work"&&c.entrada&&c.salida);
+    const acc = {hOrd:0,hNoct:0,hDom:0,hDomNoct:0,hXDia:0,hXNoct:0,hXDom:0,hXDomNoct:0,total:0,totalH:0};
+    myWork.forEach(c=>{
+      try{
+        const r = calcRecargos(c.entrada,c.salida,new Date(),legal,emp.salarioBase);
+        Object.keys(acc).forEach(k=>{if(r[k]!=null)acc[k]+=r[k];});
+        acc.total+=r.pago; acc.totalH+=r.totalH;
+      }catch{}
+    });
+    grandTotal += acc.total;
+    const vH = Math.round(emp.salarioBase/240);
+    const detalleRows = RECARGO_LABELS.filter(r=>acc[r.k]>0.01).map(r=>\`
+      <tr>
+        <td style="padding:6px 12px;font-size:12px;color:#5C3828">\${r.l}</td>
+        <td style="text-align:right;padding:6px 12px;font-size:12px;color:#9A7868">\${acc[r.k].toFixed(1)}h</td>
+        <td style="text-align:right;padding:6px 12px;font-size:12px;color:#9A7868">+\${r.pct}%</td>
+        <td style="text-align:right;padding:6px 12px;font-size:12px;font-weight:700;color:#2C1810">\${fmtCOP(acc[r.k]*vH*(1+r.pct/100))}</td>
+      </tr>\`).join("");
+    return \`
+    <div style="background:#fff;border-radius:16px;border:1px solid #EDE0D8;margin-bottom:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,0.05);">
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:16px 20px;background:#FEF8F5;border-bottom:1px solid #EDE0D8;">
+        <div style="display:flex;align-items:center;gap:12px">
+          <div style="width:40px;height:40px;border-radius:11px;background:\${emp.color}22;border:2px solid \${emp.color};display:flex;align-items:center;justify-content:center;font-weight:900;color:\${emp.color};font-size:20px">\${emp.nombre[0]}</div>
+          <div><div style="font-weight:700;font-size:15px;color:#2C1810">\${emp.nombre}</div><div style="font-size:11px;color:#9A7868">\${emp.cargo} · \${myWork.length} turno\${myWork.length!==1?"s":""} · \${acc.totalH.toFixed(1)}h totales</div></div>
+        </div>
+        <div style="text-align:right"><div style="font-size:11px;color:#9A7868;font-weight:700">A PAGAR</div><div style="font-size:24px;font-weight:900;color:#C8955A">\${fmtCOP(acc.total)}</div></div>
+      </div>
+      \${detalleRows?\`<table style="width:100%;border-collapse:collapse">
+        <thead><tr style="background:#F9F3F0">
+          <th style="text-align:left;padding:8px 12px;font-size:10px;color:#9A7868;font-weight:700">TIPO DE HORA</th>
+          <th style="text-align:right;padding:8px 12px;font-size:10px;color:#9A7868;font-weight:700">HORAS</th>
+          <th style="text-align:right;padding:8px 12px;font-size:10px;color:#9A7868;font-weight:700">RECARGO</th>
+          <th style="text-align:right;padding:8px 12px;font-size:10px;color:#9A7868;font-weight:700">SUBTOTAL</th>
+        </tr></thead>
+        <tbody>\${detalleRows}</tbody>
+      </table>\`:"<div style='padding:12px 20px;font-size:13px;color:#9A7868'>Sin turnos con horario registrado</div>"}
+    </div>\`;
+  }).join("");
+
+  return \`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
+  <title>Liquidación \${quincena.label} — Lala Cookies</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { font-family:'Inter',system-ui,sans-serif; background:#F9F3F0; color:#1E0E08; padding:32px 24px; }
+    .page { max-width:860px; margin:0 auto; }
+    .header { display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:24px; border-bottom:3px solid #D4727A; padding-bottom:18px; }
+    .brand { display:flex; align-items:center; gap:12px; }
+    .logo { width:48px; height:48px; border-radius:14px; background:linear-gradient(135deg,#D4727A,#A84850); display:flex; align-items:center; justify-content:center; font-size:28px; }
+    h1 { font-size:26px; font-weight:900; color:#2C1810; }
+    .subtitle { font-size:13px; color:#9A7868; margin-top:4px; }
+    .total-bar { background:linear-gradient(135deg,#2C1810,#5C3828); border-radius:14px; padding:20px 24px; color:#fff; display:flex; justify-content:space-between; align-items:center; margin-bottom:24px; }
+    .footer { margin-top:24px; text-align:center; font-size:11px; color:#C8C0B8; }
+    @media print { body{background:#fff;} .total-bar{-webkit-print-color-adjust:exact;print-color-adjust:exact;} }
+  </style></head><body>
+  <div class="page">
+    <div class="header">
+      <div class="brand">
+        <div class="logo">🍪</div>
+        <div><h1>Lala Cookies</h1><div class="subtitle">Liquidación Quincenal de Personal</div></div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:18px;font-weight:700;color:#2C1810">📅 \${quincena.label}</div>
+        <div style="font-size:12px;color:#9A7868;margin-top:4px">Pago: \${quincena.pago.getDate()} de \${MONTHS[quincena.pago.getMonth()]} · Generado \${new Date().toLocaleDateString("es-CO")}</div>
+      </div>
+    </div>
+    <div class="total-bar">
+      <div><div style="font-size:11px;opacity:.6;font-weight:700;letter-spacing:1px">TOTAL A PAGAR ESTA QUINCENA</div><div style="font-size:34px;font-weight:900;color:#FDF0DC">\${fmtCOP(grandTotal)}</div></div>
+      <div style="text-align:right"><div style="font-size:11px;opacity:.6;font-weight:700">\${employees.length} EMPLEADOS</div><div style="font-size:22px;font-weight:700;color:#FDF0DC">\${allWeekData.filter(c=>c.estado==="work").length} turnos</div></div>
+    </div>
+    \${empRows}
+    <div class="footer">Lala Cookies · Gestión de Personal · \${new Date().toLocaleString("es-CO")}</div>
+  </div></body></html>\`;
+}
+
+
+function horasSemanales(empId, weekData) {
+  return weekData.filter(c=>c.empId===empId&&c.estado==="work")
+    .reduce((acc,c)=>{
+      if(!c.entrada||!c.salida) return acc+7;
+      const ini=parseTime(c.entrada), fin=parseTime(c.salida);
+      return acc+(fin>ini?fin-ini:fin+24-ini);
+    },0);
+}
+
+// ─── UI ATOMS ─────────────────────────────────────────────────────────────────
+function Btn({ children, onClick, v="primary", sm=false, full=false, disabled=false, style={} }) {
+  const base={border:"none",borderRadius:10,cursor:disabled?"not-allowed":"pointer",fontWeight:700,fontFamily:"inherit",
+    opacity:disabled?.45:1,transition:"all .12s",padding:sm?"7px 14px":"11px 22px",fontSize:sm?12:14,
+    width:full?"100%":"auto",display:"inline-flex",alignItems:"center",gap:6,justifyContent:"center",...style};
+  const vars={
+    primary:{background:C.choco,color:"#fff"},rose:{background:C.rose,color:"#fff"},
+    tan:{background:C.tan,color:"#fff"},green:{background:C.green,color:"#fff"},
+    ghost:{background:"transparent",color:C.muted,border:\`1px solid \${C.border}\`},
+    danger:{background:C.redPale,color:C.red,border:\`1px solid #F5C6C6\`},
+    panel:{background:C.panel,color:C.choco,border:\`1px solid \${C.border}\`},
+  };
+  return <button style={{...base,...vars[v]}} onClick={disabled?undefined:onClick}>{children}</button>;
+}
+
+function Modal({ title, onClose, children, wide=false }) {
+  return (
+    <div style={{position:"fixed",inset:0,background:"#1E0E08BB",display:"flex",alignItems:"center",justifyContent:"center",zIndex:300,padding:16}}>
+      <div style={{background:C.surface,borderRadius:20,padding:24,width:"100%",maxWidth:wide?700:440,maxHeight:"92vh",overflowY:"auto",boxShadow:"0 24px 64px #00000040"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
+          <div style={{fontWeight:900,color:C.choco,fontSize:17}}>{title}</div>
+          <button onClick={onClose} style={{background:C.panel,border:\`1px solid \${C.border}\`,borderRadius:8,width:32,height:32,cursor:"pointer",fontSize:15,color:C.muted}}>✕</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Inp({ value, onChange, type="text", placeholder, min, max, step }) {
+  return <input value={value} type={type} placeholder={placeholder} min={min} max={max} step={step}
+    onChange={e=>onChange(e.target.value)}
+    style={{border:\`1.5px solid \${C.border}\`,borderRadius:9,padding:"9px 12px",fontSize:14,fontFamily:"inherit",
+      color:C.text,background:C.panel,outline:"none",width:"100%",boxSizing:"border-box"}}/>;
+}
+
+function HBar({ h, max=MAX_H }) {
+  const pct=Math.min(100,(h/max)*100);
+  const col=h>max?C.red:h>max*.85?C.amber:C.green;
+  return (
+    <div style={{display:"flex",alignItems:"center",gap:6}}>
+      <div style={{flex:1,background:C.border,borderRadius:4,height:6,overflow:"hidden"}}>
+        <div style={{width:\`\${pct}%\`,height:"100%",background:col,borderRadius:4,transition:"width .3s"}}/>
+      </div>
+      <span style={{fontSize:10,fontWeight:900,color:col,whiteSpace:"nowrap"}}>{fmtHr(h)}/{fmtHr(max)}</span>
+    </div>
+  );
+}
+
+function Spinner({ value, onChange, min=0, max=99, color=C.choco }) {
+  return (
+    <div style={{display:"flex",alignItems:"center",gap:6}}>
+      <button onClick={()=>onChange(Math.max(min,value-1))} style={{width:30,height:30,borderRadius:8,border:\`1.5px solid \${C.border}\`,background:C.surface,cursor:"pointer",fontSize:18,fontWeight:700,color:C.muted,display:"flex",alignItems:"center",justifyContent:"center"}}>−</button>
+      <div style={{width:32,textAlign:"center",fontWeight:900,fontSize:20,color}}>{value}</div>
+      <button onClick={()=>onChange(Math.min(max,value+1))} style={{width:30,height:30,borderRadius:8,border:\`1.5px solid \${color}\`,background:color+"18",cursor:"pointer",fontSize:18,fontWeight:700,color,display:"flex",alignItems:"center",justifyContent:"center"}}>+</button>
+    </div>
+  );
+}
+
+// Tarjeta resumen de recargos calculados
+function RecargosCard({ rec, legal, salarioBase }) {
+  if(!rec) return null;
+  const jInicio = legal.jornadaInicio || "11:00";
+  const jFin    = legal.jornadaFin    || "19:00";
+  return (
+    <div style={{background:C.panel,borderRadius:12,padding:"12px 14px",marginTop:8}}>
+      {/* Cobertura turno oficial */}
+      <div style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap"}}>
+        <div style={{flex:1,background:rec.cubreInicio?C.greenPale:C.redPale,borderRadius:8,padding:"6px 10px",fontSize:11}}>
+          <span style={{fontWeight:700,color:rec.cubreInicio?C.green:C.red}}>
+            {rec.cubreInicio?"✅":"⚠️"} Apertura {jInicio}
+          </span>
+          <div style={{fontSize:10,color:C.muted}}>{rec.cubreInicio?"Cubre apertura":"No cubre apertura"}</div>
+        </div>
+        <div style={{flex:1,background:rec.cubreFin?C.greenPale:C.redPale,borderRadius:8,padding:"6px 10px",fontSize:11}}>
+          <span style={{fontWeight:700,color:rec.cubreFin?C.green:C.red}}>
+            {rec.cubreFin?"✅":"⚠️"} Cierre {jFin}
+          </span>
+          <div style={{fontSize:10,color:C.muted}}>{rec.cubreFin?"Cubre cierre":"No cubre cierre"}</div>
+        </div>
+      </div>
+
+      {/* Desglose por tipo */}
+      <div style={{fontSize:11,fontWeight:700,color:C.muted,marginBottom:6,letterSpacing:.3}}>DESGLOSE AUTOMÁTICO</div>
+      {rec.resumen.length===0&&<div style={{fontSize:12,color:C.muted}}>Ingresa hora de entrada y salida</div>}
+      {rec.resumen.map((r,i)=>(
+        <div key={i} style={{display:"flex",alignItems:"center",gap:8,marginBottom:4,
+          background:C.surface,borderRadius:8,padding:"6px 10px"}}>
+          <span style={{fontSize:14}}>{r.emoji}</span>
+          <div style={{flex:1}}>
+            <div style={{fontSize:12,fontWeight:700,color:r.color}}>{r.label}</div>
+          </div>
+          <div style={{textAlign:"right"}}>
+            <div style={{fontSize:11,fontWeight:700,color:C.choco}}>{fmtHr(r.h)}</div>
+            <div style={{fontSize:10,color:C.muted}}>{fmt(r.h*rec.vH*(1+(parseInt(r.label.match(/\\d+/)?.[0])||0)/100))}</div>
+          </div>
+        </div>
+      ))}
+
+      {/* Total */}
+      {rec.resumen.length>0&&(
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",
+          marginTop:8,paddingTop:8,borderTop:\`1px solid \${C.border}\`}}>
+          <div style={{fontSize:12,fontWeight:700,color:C.muted}}>
+            Total {fmtHr(rec.totalH)} · {rec.esDomOFestivo?"🌟 Dom/Festivo":"Día ordinario"}
+          </div>
+          <div style={{fontSize:18,fontWeight:900,color:C.tan}}>{fmt(rec.pago)}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── SCHEDULE VIEW ────────────────────────────────────────────────────────────
+function ScheduleView({ employees, legal, allWeekData, setAllWeekData, needs, setNeeds, calData, weeks: weeksProp, setWeeks: setWeeksProp }) {
+  const today = new Date();
+  const [localWeeks, setLocalWeeks] = useState([{id:"W1",label:"Semana 1",sunday:getSundayOf(today).toISOString()}]);
+  const weeks = weeksProp && weeksProp.length>0 ? weeksProp : localWeeks;
+  const setWeeks = setWeeksProp || setLocalWeeks;
+  const [activeWeekId, setActiveWeekId] = useState("W1");
+  const [newWeekModal, setNewWeekModal] = useState(false);
+  const [newWeekLabel, setNewWeekLabel] = useState("");
+  const [newWeekDate,  setNewWeekDate]  = useState("");
+  const [cellModal,    setCellModal]    = useState(null); // {empId, dia}
+  const [confirmOver,  setConfirmOver]  = useState(null);
+  const [quickNeed,    setQuickNeed]    = useState(null);
+  const [quickMin,     setQuickMin]     = useState(1);
+  const [quickMax,     setQuickMax]     = useState(3);
+  const [needsModal,   setNeedsModal]   = useState(false);
+  const [editNeeds,    setEditNeeds]    = useState(null);
+
+  // Turno modal state
+  const [tEntrada, setTEntrada] = useState(legal.jornadaInicio||"11:00");
+  const [tSalida,  setTSalida]  = useState(legal.jornadaFin||"19:00");
+
+  const weekData   = allWeekData;
+  const setWeekData= setAllWeekData;
+  const activeWeek = weeks.find(w=>w.id===activeWeekId);
+  const activeData = weekData.filter(c=>c.weekId===activeWeekId);
+
+  function getDayDate(dia) {
+    if(!activeWeek) return null;
+    const d=new Date(activeWeek.sunday); d.setDate(d.getDate()+dia); return d;
+  }
+
+  function getEffectiveNeeds(dia) {
+    const date=getDayDate(dia);
+    if(date){const key=dateKey(date);const ov=calData[key];if(ov&&ov.min!=null)return{min:ov.min,max:ov.max};}
+    return needs.find(n=>n.dia===dia)||{min:1,max:3};
+  }
+
+  function getCell(empId,dia) { return activeData.find(c=>c.empId===empId&&c.dia===dia)||null; }
+
+  function openCell(empId,dia) {
+    const cur=getCell(empId,dia);
+    if(cur?.estado==="work"){
+      setTEntrada(cur.entrada||legal.jornadaInicio||"11:00");
+      setTSalida(cur.salida||legal.jornadaFin||"19:00");
+      setCellModal({empId,dia}); return;
+    }
+    if(cur?.estado==="off"){ removeCell(empId,dia); return; }
+    // Check horas
+    const date=getDayDate(dia);
+    const ini=parseTime(legal.jornadaInicio||"11:00"), fin=parseTime(legal.jornadaFin||"19:00");
+    const hTurno=fin>ini?fin-ini:fin+24-ini;
+    const h=horasSemanales(empId,activeData);
+    if(h+hTurno>MAX_H){ setConfirmOver({empId,dia,h:h+hTurno}); return; }
+    setTEntrada(legal.jornadaInicio||"11:00");
+    setTSalida(legal.jornadaFin||"19:00");
+    setCellModal({empId,dia});
+  }
+
+  function saveCell(empId,dia,entrada,salida) {
+    setWeekData(prev=>{
+      const filtered=prev.filter(c=>!(c.weekId===activeWeekId&&c.empId===empId&&c.dia===dia));
+      return [...filtered,{id:\`C\${Date.now()}\${Math.random()}\`,weekId:activeWeekId,empId,dia,estado:"work",entrada,salida}];
+    });
+    setCellModal(null);
+  }
+
+  function removeCell(empId,dia) {
+    setWeekData(prev=>prev.filter(c=>!(c.weekId===activeWeekId&&c.empId===empId&&c.dia===dia)));
+  }
+  function markOff(empId,dia) {
+    setWeekData(prev=>{
+      const filtered=prev.filter(c=>!(c.weekId===activeWeekId&&c.empId===empId&&c.dia===dia));
+      return [...filtered,{id:\`C\${Date.now()}\`,weekId:activeWeekId,empId,dia,estado:"off",entrada:null,salida:null}];
+    });
+    setCellModal(null);
+  }
+
+  function addWeek() {
+    if(!newWeekLabel.trim())return;
+    const sun=newWeekDate?getSundayOf(new Date(newWeekDate+"T12:00:00")):getSundayOf(today);
+    const id=\`W\${Date.now()}\`;
+    setWeeks(prev=>[...prev,{id,label:newWeekLabel.trim(),sunday:sun.toISOString()}]);
+    setActiveWeekId(id); setNewWeekModal(false); setNewWeekLabel(""); setNewWeekDate("");
+  }
+  function copyWeek(fromId) {
+    const from=weekData.filter(c=>c.weekId===fromId);
+    setWeekData(prev=>[...prev.filter(c=>c.weekId!==activeWeekId),
+      ...from.map(c=>({...c,id:\`C\${Date.now()}\${Math.random()}\`,weekId:activeWeekId}))]);
+  }
+
+  const empStats=useMemo(()=>employees.map(e=>{
+    const myWork=activeData.filter(c=>c.empId===e.id&&c.estado==="work");
+    const h=myWork.reduce((acc,c)=>{
+      if(!c.entrada||!c.salida) return acc+7;
+      const ini=parseTime(c.entrada),fin=parseTime(c.salida);
+      return acc+(fin>ini?fin-ini:fin+24-ini);
+    },0);
+    const pago=myWork.reduce((acc,c)=>{
+      const date=getDayDate(c.dia)||new Date();
+      if(!c.entrada||!c.salida) return acc;
+      const rec=calcRecargos(c.entrada,c.salida,date,legal,e.salarioBase);
+      return acc+rec.pago;
+    },0);
+    return {...e,h,d:myWork.length,pago,over:h>MAX_H,warn:h>MAX_H*.85&&h<=MAX_H};
+  }),[employees,activeData,legal]);
+
+  // Celda modal — recargos en tiempo real
+  const modalEmp  = cellModal?employees.find(e=>e.id===cellModal.empId):null;
+  const modalCell = cellModal?getCell(cellModal.empId,cellModal.dia):null;
+  const modalDate = cellModal?getDayDate(cellModal.dia):null;
+  const liveRec   = useMemo(()=>{
+    if(!modalEmp||!tEntrada||!tSalida||!modalDate) return null;
+    try{ return calcRecargos(tEntrada,tSalida,modalDate,legal,modalEmp.salarioBase); }catch{ return null; }
+  },[tEntrada,tSalida,modalDate,legal,modalEmp]);
+
+  const dayCoverage=DAYS.map((_,dia)=>{
+    const n=activeData.filter(c=>c.dia===dia&&c.estado==="work").length;
+    const nd=getEffectiveNeeds(dia);
+    const date=getDayDate(dia);
+    const calDay=date?calData[dateKey(date)]:null;
+    const int=calDay?INTENSIDAD.find(i=>i.id===calDay.intensidad):null;
+    const status=n===0?"empty":n<nd.min?"short":n>nd.max?"over":"ok";
+    return {dia,n,nd,status,int,date,calDay};
+  });
+
+  const ST={
+    empty:{bg:"#FFF3F3",border:"#F5C6C6",badge:C.red,   icon:"⛔"},
+    short:{bg:"#FFF8E1",border:"#FFE082",badge:C.amber, icon:"⚠️"},
+    ok:   {bg:"#F0FBF5",border:"#A8DBC0",badge:C.green, icon:"✅"},
+    over: {bg:"#F5F0FF",border:"#C8B8F8",badge:C.purple,icon:"👥"},
+  };
+
+  const ofIni=legal.jornadaInicio||"11:00";
+  const ofFin=legal.jornadaFin||"19:00";
+
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+
+      {/* Week tabs */}
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+        <div style={{display:"flex",gap:6,flex:1,flexWrap:"wrap"}}>
+          {weeks.map(w=>{
+            const sun=new Date(w.sunday),sat=new Date(w.sunday); sat.setDate(sat.getDate()+6);
+            const active=w.id===activeWeekId;
+            return (
+              <button key={w.id} onClick={()=>setActiveWeekId(w.id)}
+                style={{padding:"8px 14px",border:\`2px solid \${active?C.rose:C.border}\`,borderRadius:10,
+                  background:active?C.rosePale:C.surface,cursor:"pointer",fontFamily:"inherit",
+                  fontWeight:active?900:600,fontSize:13,color:active?C.rose:C.muted,transition:"all .15s",textAlign:"left"}}>
+                <div>{w.label}</div>
+                <div style={{fontSize:10,opacity:.65}}>{sun.getDate()}/{sun.getMonth()+1} – {sat.getDate()}/{sat.getMonth()+1}</div>
+              </button>
+            );
+          })}
+          <button onClick={()=>setNewWeekModal(true)} style={{padding:"8px 14px",border:\`2px dashed \${C.border}\`,
+            borderRadius:10,background:"transparent",cursor:"pointer",fontFamily:"inherit",fontWeight:700,fontSize:13,color:C.muted}}>
+            + Semana
+          </button>
+        </div>
+        <div style={{display:"flex",gap:8}}>
+          {weeks.length>1&&(
+            <select onChange={e=>{if(e.target.value)copyWeek(e.target.value);e.target.value="";}} defaultValue=""
+              style={{border:\`1.5px solid \${C.border}\`,borderRadius:9,padding:"8px 10px",fontSize:12,fontFamily:"inherit",background:C.panel,color:C.choco}}>
+              <option value="">📋 Copiar de...</option>
+              {weeks.filter(w=>w.id!==activeWeekId).map(w=><option key={w.id} value={w.id}>{w.label}</option>)}
+            </select>
+          )}
+          <Btn sm v="ghost" onClick={()=>setWeekData(p=>p.filter(c=>c.weekId!==activeWeekId))}>🗑</Btn>
+        </div>
+      </div>
+
+      {/* Hours alert */}
+      {empStats.some(e=>e.over)&&(
+        <div style={{background:C.redPale,border:\`1px solid #F5C6C6\`,borderRadius:10,padding:"10px 14px",fontSize:13,color:C.red,display:"flex",gap:8,flexWrap:"wrap"}}>
+          🚨 <strong>Límite {fmtHr(MAX_H)} superado:</strong>
+          {empStats.filter(e=>e.over).map(e=>(
+            <span key={e.id} style={{background:"#C0392B22",borderRadius:6,padding:"2px 8px",fontWeight:700}}>
+              {e.nombre.split(" ")[0]} ({fmtHr(e.h)})
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Coverage strip */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:5}}>
+        {dayCoverage.map(({dia,n,nd,status,int,date,calDay})=>{
+          const st=ST[status]; const isDom=dia===0;
+          const isFest=date?isFestivo(date,legal.festivos||[]):false;
+          return (
+            <div key={dia} style={{background:int?int.bg:st.bg,border:\`1.5px solid \${int?int.color+"55":st.border}\`,
+              borderRadius:12,padding:"8px 5px",display:"flex",flexDirection:"column",gap:2}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <div style={{fontSize:11,fontWeight:900,color:isDom||isFest?C.tan:C.chocoMid}}>{DAYS[dia]}</div>
+                {int&&<span style={{fontSize:11}}>{int.emoji}</span>}
+                {!int&&isFest&&<span style={{fontSize:11}}>🎊</span>}
+              </div>
+              {date&&<div style={{fontSize:8,color:C.muted}}>{date.getDate()}/{date.getMonth()+1}{isFest&&" Festivo"}</div>}
+              {calDay?.evento&&<div style={{fontSize:8,fontWeight:700,color:int?.color||C.purple,background:"#fff",borderRadius:3,padding:"1px 3px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{calDay.evento}</div>}
+              <div style={{display:"flex",alignItems:"center",gap:3,marginTop:2}}>
+                <span style={{fontSize:13}}>{st.icon}</span>
+                <span style={{fontSize:20,fontWeight:900,color:st.badge}}>{n}</span>
+              </div>
+              <div style={{fontSize:8,color:C.muted}}>mín <strong style={{color:C.green}}>{nd.min}</strong> máx <strong style={{color:C.rose}}>{nd.max}</strong></div>
+              <div style={{borderRadius:20,padding:"2px 0",textAlign:"center",
+                background:status==="empty"?\`\${C.red}22\`:status==="short"?\`\${C.amber}22\`:status==="over"?\`\${C.purple}22\`:\`\${C.green}22\`,
+                fontSize:8,fontWeight:700,
+                color:status==="empty"?C.red:status==="short"?C.amber:status==="over"?C.purple:C.green}}>
+                {status==="empty"?"VACÍO":status==="short"?\`FALTAN \${nd.min-n}\`:status==="over"?\`+\${n-nd.max} EXTRA\`:"OK"}
+              </div>
+              <button onClick={e=>{e.stopPropagation();setQuickMin(nd.min);setQuickMax(nd.max);setQuickNeed({dia,date});}}
+                style={{background:"#ffffff88",border:\`1px solid \${C.border}\`,borderRadius:6,padding:"2px 0",
+                  fontSize:8,fontWeight:700,color:C.muted,cursor:"pointer",fontFamily:"inherit",marginTop:1}}>
+                ✏️ Editar
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Turno oficial info bar */}
+      <div style={{background:C.choco,borderRadius:10,padding:"10px 16px",display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+        <div style={{fontSize:12,fontWeight:700,color:"#ffffff88"}}>⏰ TURNO OFICIAL LALA:</div>
+        <div style={{fontSize:14,fontWeight:900,color:C.tanPale}}>{ofIni} – {ofFin}</div>
+        <div style={{fontSize:11,color:"#ffffff55"}}>{legal.horasJornada||7}h efectivas + 1h almuerzo</div>
+        <div style={{marginLeft:"auto"}}>
+          <button onClick={()=>{setEditNeeds(JSON.parse(JSON.stringify(needs)));setNeedsModal(true);}}
+            style={{background:"#ffffff15",border:"1px solid #ffffff30",borderRadius:8,padding:"5px 10px",
+              cursor:"pointer",fontFamily:"inherit",fontWeight:700,fontSize:11,color:"#ffffffaa"}}>
+            ⚙️ Configurar personas
+          </button>
+        </div>
+      </div>
+
+      {/* Employee rows */}
+      {empStats.map(emp=>(
+        <div key={emp.id} style={{background:C.surface,borderRadius:14,
+          border:\`1.5px solid \${emp.over?"#F5C6C6":emp.warn?"#FFE082":C.border}\`,overflow:"hidden"}}>
+          <div style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",
+            background:emp.over?"#FFF5F5":emp.warn?"#FFFBF0":C.panel,borderBottom:\`1px solid \${C.border}\`}}>
+            <div style={{width:38,height:38,borderRadius:10,flexShrink:0,background:emp.color+"22",
+              border:\`2px solid \${emp.color}\`,display:"flex",alignItems:"center",justifyContent:"center",
+              fontWeight:900,color:emp.color,fontSize:18}}>{emp.nombre[0]}</div>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{fontWeight:900,color:C.choco,fontSize:15}}>{emp.nombre}</div>
+              <div style={{fontSize:11,color:C.muted}}>{emp.cargo}</div>
+            </div>
+            <div style={{textAlign:"right",flexShrink:0}}>
+              <div style={{fontSize:13,fontWeight:900,color:C.tan}}>{fmt(emp.pago)}</div>
+              <div style={{fontSize:10,color:C.muted}}>{emp.d} día{emp.d!==1?"s":""}</div>
+            </div>
+          </div>
+          <div style={{padding:"8px 14px 6px",background:emp.over?"#FFF5F5":emp.warn?"#FFFBF0":C.surface}}>
+            <HBar h={emp.h}/>
+          </div>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)"}}>
+            {DAYS.map((day,dia)=>{
+              const cell=getCell(emp.id,dia);
+              const isWork=cell?.estado==="work";
+              const isOff=cell?.estado==="off";
+              const isDom=dia===0;
+              const date=getDayDate(dia);
+              const isFest=date?isFestivo(date,legal.festivos||[]):false;
+              const calDay=date?calData[dateKey(date)]:null;
+              const int=calDay?INTENSIDAD.find(i=>i.id===calDay.intensidad):null;
+
+              // Calc recargos for work cell
+              let rec=null;
+              if(isWork&&cell.entrada&&cell.salida&&date){
+                try{rec=calcRecargos(cell.entrada,cell.salida,date,legal,emp.salarioBase);}catch{}
+              }
+
+              const mainEmoji=rec?rec.resumen[0]?.emoji:null;
+              const hasExtra=rec&&(rec.hXDia+rec.hXNoct+rec.hXDom+rec.hXDomNoct)>0.01;
+              const hasNoct=rec&&(rec.hNoct+rec.hDomNoct)>0.01;
+
+              return (
+                <div key={dia} onClick={()=>openCell(emp.id,dia)}
+                  style={{borderLeft:dia>0?\`1px solid \${C.border}\`:"none",borderTop:\`1px solid \${C.border}\`,
+                    padding:"5px 3px",textAlign:"center",cursor:"pointer",minHeight:80,
+                    background:isWork?(isDom||isFest?"#FDF0DC22":C.greenPale+"44"):isOff?"#F5F5F5":isDom||isFest?"#C8955A06":"transparent",
+                    display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"space-between",gap:2}}>
+
+                  <div>
+                    <div style={{fontSize:10,fontWeight:900,color:isWork?(isDom||isFest?C.tan:C.green):isDom||isFest?C.tan:C.muted}}>{day}</div>
+                    {date&&<div style={{fontSize:8,color:C.muted}}>{date.getDate()}</div>}
+                    {!isWork&&!isOff&&int&&<div style={{fontSize:11}}>{int.emoji}</div>}
+                    {!isWork&&!isOff&&isFest&&!int&&<div style={{fontSize:11}}>🎊</div>}
+                  </div>
+
+                  {isWork&&(
+                    <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:1}}>
+                      <div style={{fontSize:14}}>{isDom||isFest?"🌟":"✅"}</div>
+                      {cell.entrada&&cell.salida&&(
+                        <div style={{fontSize:8,fontWeight:700,color:isDom||isFest?C.tan:C.green,lineHeight:1.2,textAlign:"center"}}>
+                          {cell.entrada}–{cell.salida}
+                        </div>
+                      )}
+                      {/* Badges */}
+                      <div style={{display:"flex",gap:2,flexWrap:"wrap",justifyContent:"center"}}>
+                        {hasExtra&&<span style={{fontSize:7,background:C.amberPale,color:C.amber,borderRadius:4,padding:"0 3px",fontWeight:700}}>EXTRA</span>}
+                        {hasNoct&&<span style={{fontSize:7,background:C.purplePale,color:C.purple,borderRadius:4,padding:"0 3px",fontWeight:700}}>NOCT</span>}
+                        {rec&&!rec.cubreTotal&&<span style={{fontSize:7,background:C.redPale,color:C.red,borderRadius:4,padding:"0 3px",fontWeight:700}}>⚠️</span>}
+                      </div>
+                    </div>
+                  )}
+                  {isOff&&<div style={{fontSize:16}}>😴</div>}
+                  {!isWork&&!isOff&&<div style={{fontSize:18,color:isDom||isFest?C.tan+"55":C.border}}>+</div>}
+
+                  <div style={{fontSize:8,fontWeight:800,color:isDom||isFest?C.tan:C.green}}>
+                    {isWork&&rec?fmt(rec.pago):isWork?"":""}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+
+      {/* Coverage footer */}
+      <div style={{background:C.choco,borderRadius:14,padding:"12px 16px",color:"#fff"}}>
+        <div style={{fontSize:10,fontWeight:700,color:"#ffffff44",marginBottom:8}}>COBERTURA TOTAL</div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:0}}>
+          {dayCoverage.map(({dia,n,int})=>(
+            <div key={dia} style={{textAlign:"center",borderLeft:dia>0?"1px solid #ffffff15":"none",padding:"0 4px"}}>
+              <div style={{fontSize:10,fontWeight:900,color:dia===0?C.tanPale:"#ffffff55",marginBottom:3}}>{DAYS[dia]}</div>
+              {int&&<div style={{fontSize:10}}>{int.emoji}</div>}
+              <div style={{display:"flex",gap:2,flexWrap:"wrap",justifyContent:"center",marginBottom:2}}>
+                {activeData.filter(c=>c.dia===dia&&c.estado==="work").map(c=>{
+                  const emp=employees.find(e=>e.id===c.empId);
+                  return <div key={c.empId} style={{width:14,height:14,borderRadius:4,background:emp?.color||C.muted,
+                    fontSize:7,fontWeight:900,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center"}}>{emp?.nombre[0]}</div>;
+                })}
+                {n===0&&<div style={{fontSize:10,opacity:.3}}>—</div>}
+              </div>
+              <div style={{fontSize:10,fontWeight:900,color:n===0?"#FF8888":"#ffffff66"}}>{n}p</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* MODAL: cell / turno */}
+      {cellModal&&modalEmp&&(
+        <Modal title={\`\${DAYS_FULL[cellModal.dia]} · \${modalEmp.nombre.split(" ")[0]}\`} onClose={()=>setCellModal(null)} wide>
+          {/* Info festivo/dom */}
+          {modalDate&&(isFestivo(modalDate,legal.festivos||[])||modalDate.getDay()===0)&&(
+            <div style={{background:C.tanPale,border:\`1px solid \${C.tan}44\`,borderRadius:10,
+              padding:"8px 12px",marginBottom:14,fontSize:13,color:C.tan,fontWeight:700}}>
+              🌟 {modalDate.getDay()===0?"Domingo":"Festivo"} — aplica recargo +{legal.recargo_dominical_pct}%
+            </div>
+          )}
+
+          {/* Turno oficial info */}
+          <div style={{background:C.panel,borderRadius:10,padding:"8px 12px",marginBottom:14,fontSize:12,color:C.muted}}>
+            ⏰ Turno oficial: <strong style={{color:C.choco}}>{ofIni} – {ofFin}</strong>
+            · {legal.horasJornada||7}h efectivas + 1h almuerzo
+          </div>
+
+          {/* Hora entrada / salida */}
+          <div style={{marginBottom:6}}>
+            <div style={{fontSize:11,fontWeight:700,color:C.muted,marginBottom:10,letterSpacing:.3}}>
+              HORARIO DE ESTE TURNO
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:4}}>
+              <div>
+                <label style={{fontSize:11,fontWeight:700,color:C.green,display:"block",marginBottom:5}}>ENTRADA</label>
+                <Inp type="time" value={tEntrada} onChange={setTEntrada}/>
+              </div>
+              <div>
+                <label style={{fontSize:11,fontWeight:700,color:C.rose,display:"block",marginBottom:5}}>SALIDA</label>
+                <Inp type="time" value={tSalida} onChange={setTSalida}/>
+              </div>
+            </div>
+            {/* Quick preset buttons */}
+            <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:2}}>
+              <div style={{fontSize:10,color:C.muted,fontWeight:700,alignSelf:"center"}}>RÁPIDO:</div>
+              {[
+                {l:"Oficial",e:ofIni,s:ofFin},
+                {l:"+1h tarde",e:fmtTime(parseTime(ofIni)+1),s:fmtTime(parseTime(ofFin)+1)},
+                {l:"+2h tarde",e:fmtTime(parseTime(ofIni)+2),s:fmtTime(parseTime(ofFin)+2)},
+                {l:"Turno +1h",e:ofIni,s:fmtTime(parseTime(ofFin)+1)},
+              ].map(p=>(
+                <button key={p.l} onClick={()=>{setTEntrada(p.e);setTSalida(p.s);}}
+                  style={{padding:"4px 8px",border:\`1px solid \${C.border}\`,borderRadius:7,
+                    background:tEntrada===p.e&&tSalida===p.s?C.panel:C.surface,
+                    cursor:"pointer",fontFamily:"inherit",fontSize:11,fontWeight:600,color:C.choco}}>
+                  {p.l}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Live recargos */}
+          <RecargosCard rec={liveRec} legal={legal} salarioBase={modalEmp.salarioBase}/>
+
+          {/* Actions */}
+          <div style={{display:"flex",gap:10,justifyContent:"space-between",marginTop:16,paddingTop:12,borderTop:\`1px solid \${C.border}\`}}>
+            <div style={{display:"flex",gap:8}}>
+              {modalCell?.estado==="work"&&(
+                <>
+                  <Btn v="ghost" sm onClick={()=>markOff(cellModal.empId,cellModal.dia)}>😴 Día libre</Btn>
+                  <Btn v="danger" sm onClick={()=>{removeCell(cellModal.empId,cellModal.dia);setCellModal(null);}}>🗑 Quitar</Btn>
+                </>
+              )}
+            </div>
+            <Btn v="rose" onClick={()=>saveCell(cellModal.empId,cellModal.dia,tEntrada,tSalida)}
+              disabled={!tEntrada||!tSalida}>
+              {modalCell?.estado==="work"?"Actualizar turno":"Guardar turno"}
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: confirm over hours */}
+      {confirmOver&&(()=>{
+        const emp=employees.find(e=>e.id===confirmOver.empId);
+        return (
+          <Modal title="⚠️ Límite de horas" onClose={()=>setConfirmOver(null)}>
+            <div style={{fontSize:14,color:C.chocoMid,marginBottom:20,lineHeight:1.7}}>
+              <strong>{emp?.nombre}</strong> llegaría a <strong style={{color:C.red}}>{fmtHr(confirmOver.h)}</strong> esta semana, superando el límite de <strong>{fmtHr(MAX_H)}</strong>.
+            </div>
+            <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
+              <Btn v="ghost" onClick={()=>setConfirmOver(null)}>Cancelar</Btn>
+              <Btn v="danger" onClick={()=>{
+                setTEntrada(legal.jornadaInicio||"11:00");setTSalida(legal.jornadaFin||"19:00");
+                setCellModal({empId:confirmOver.empId,dia:confirmOver.dia});setConfirmOver(null);
+              }}>Asignar de todas formas</Btn>
+            </div>
+          </Modal>
+        );
+      })()}
+
+      {/* MODAL: quick need */}
+      {quickNeed&&(
+        <Modal title={\`👥 Personas · \${DAYS_FULL[quickNeed.dia]}\`} onClose={()=>setQuickNeed(null)}>
+          {quickNeed.date&&<div style={{fontSize:13,color:C.muted,marginBottom:18}}>{quickNeed.date.getDate()} de {MONTHS[quickNeed.date.getMonth()]}</div>}
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:20,marginBottom:20}}>
+            <div style={{textAlign:"center"}}>
+              <div style={{fontSize:12,fontWeight:700,color:C.green,marginBottom:12}}>MÍNIMO</div>
+              <Spinner value={quickMin} onChange={v=>setQuickMin(Math.min(v,quickMax))} min={0} max={20} color={C.green}/>
+            </div>
+            <div style={{textAlign:"center"}}>
+              <div style={{fontSize:12,fontWeight:700,color:C.rose,marginBottom:12}}>MÁXIMO</div>
+              <Spinner value={quickMax} onChange={v=>setQuickMax(Math.max(v,quickMin))} min={0} max={20} color={C.rose}/>
+            </div>
+          </div>
+          <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
+            <Btn v="ghost" onClick={()=>setQuickNeed(null)}>Cancelar</Btn>
+            <Btn v="rose" onClick={()=>{
+              setNeeds(p=>p.map(n=>n.dia===quickNeed.dia?{...n,min:quickMin,max:quickMax}:n));
+              setQuickNeed(null);
+            }}>Guardar</Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: config needs */}
+      {needsModal&&editNeeds&&(
+        <Modal title="⚙️ Personas por día" onClose={()=>setNeedsModal(false)} wide>
+          <div style={{display:"flex",flexDirection:"column",gap:10}}>
+            {editNeeds.map((nd,i)=>{
+              const isDom=nd.dia===0||nd.dia===6;
+              return (
+                <div key={nd.dia} style={{display:"flex",alignItems:"center",gap:12,background:isDom?C.tanPale:C.panel,
+                  borderRadius:12,padding:"12px 14px",border:\`1px solid \${isDom?C.tan+"44":C.border}\`}}>
+                  <div style={{width:80,flexShrink:0}}>
+                    <div style={{fontWeight:900,color:isDom?C.tan:C.choco,fontSize:14}}>{nd.label}</div>
+                  </div>
+                  <div style={{display:"flex",flexDirection:"column",gap:2}}>
+                    <div style={{fontSize:9,fontWeight:700,color:C.green}}>MÍN</div>
+                    <Spinner value={nd.min} onChange={v=>setEditNeeds(p=>p.map((x,j)=>j===i?{...x,min:Math.min(v,x.max)}:x))} min={0} max={20} color={C.green}/>
+                  </div>
+                  <div style={{color:C.border,fontSize:16}}>→</div>
+                  <div style={{display:"flex",flexDirection:"column",gap:2}}>
+                    <div style={{fontSize:9,fontWeight:700,color:C.rose}}>MÁX</div>
+                    <Spinner value={nd.max} onChange={v=>setEditNeeds(p=>p.map((x,j)=>j===i?{...x,max:Math.max(v,x.min)}:x))} min={0} max={20} color={C.rose}/>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:16}}>
+            <Btn v="ghost" onClick={()=>setNeedsModal(false)}>Cancelar</Btn>
+            <Btn v="rose" onClick={()=>{setNeeds(editNeeds);setNeedsModal(false);}}>Guardar</Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* MODAL: nueva semana */}
+      {newWeekModal&&(
+        <Modal title="📅 Nueva semana" onClose={()=>setNewWeekModal(false)}>
+          <div style={{display:"flex",flexDirection:"column",gap:14}}>
+            <div><label style={{fontSize:12,fontWeight:700,color:C.muted,display:"block",marginBottom:6}}>NOMBRE</label>
+              <Inp value={newWeekLabel} onChange={setNewWeekLabel} placeholder="Ej: Semana 2 — Julio"/></div>
+            <div><label style={{fontSize:12,fontWeight:700,color:C.muted,display:"block",marginBottom:6}}>FECHA DE INICIO</label>
+              <Inp type="date" value={newWeekDate} onChange={setNewWeekDate}/></div>
+            {weeks.length>0&&(
+              <div><label style={{fontSize:12,fontWeight:700,color:C.muted,display:"block",marginBottom:6}}>COPIAR HORARIO DE</label>
+                <select id="cfrom" defaultValue="" style={{border:\`1.5px solid \${C.border}\`,borderRadius:9,padding:"9px 12px",fontSize:14,fontFamily:"inherit",background:C.panel,color:C.text,width:"100%"}}>
+                  <option value="">— Sin copiar —</option>
+                  {weeks.map(w=><option key={w.id} value={w.id}>{w.label}</option>)}
+                </select></div>
+            )}
+            <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
+              <Btn v="ghost" onClick={()=>setNewWeekModal(false)}>Cancelar</Btn>
+              <Btn v="rose" onClick={()=>{const sel=document.getElementById("cfrom")?.value||"";addWeek();if(sel)setTimeout(()=>copyWeek(sel),80);}}>Crear</Btn>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ─── CALENDARIO VIEW ──────────────────────────────────────────────────────────
+function CalendarioView({ calData, setCalData, needs, setNeeds, legal, setLegal }) {
+  const today=new Date();
+  const [curYear,  setCurYear]  = useState(today.getFullYear());
+  const [curMonth, setCurMonth] = useState(today.getMonth());
+  const [dayModal, setDayModal] = useState(null);
+  const [selInten, setSelInten] = useState(null);
+  const [selMin,   setSelMin]   = useState(1);
+  const [selMax,   setSelMax]   = useState(3);
+  const [selNota,  setSelNota]  = useState("");
+  const [selEvento,setSelEvento]= useState("");
+  const [festivosText, setFestivosText] = useState((legal.festivos||DEFAULT_FESTIVOS).join("\\n"));
+  const [showFestivos, setShowFestivos] = useState(false);
+
+  function prevMonth(){if(curMonth===0){setCurYear(y=>y-1);setCurMonth(11);}else setCurMonth(m=>m-1);}
+  function nextMonth(){if(curMonth===11){setCurYear(y=>y+1);setCurMonth(0);}else setCurMonth(m=>m+1);}
+
+  function openDayModal(day) {
+    const date=new Date(curYear,curMonth,day);
+    const key=dateKey(date);
+    const ex=calData[key]||null;
+    setSelInten(ex?.intensidad||null);
+    setSelMin(ex?.min??needs.find(n=>n.dia===date.getDay())?.min??1);
+    setSelMax(ex?.max??needs.find(n=>n.dia===date.getDay())?.max??3);
+    setSelNota(ex?.nota||"");
+    setSelEvento(ex?.evento||"");
+    setDayModal({date,key,existing:ex});
+  }
+
+  function handleSave() {
+    if(!selInten){setDayModal(null);return;}
+    setCalData(prev=>({...prev,[dayModal.key]:{intensidad:selInten,min:selMin,max:selMax,nota:selNota,evento:selEvento}}));
+    setDayModal(null);
+  }
+  function handleRemove() {
+    setCalData(prev=>{const n={...prev};delete n[dayModal.key];return n;});
+    setDayModal(null);
+  }
+
+  function saveFestivos() {
+    const arr=festivosText.split(/[\\n,;]/).map(s=>s.trim()).filter(s=>/^\\d{2}-\\d{2}$/.test(s));
+    setLegal(prev=>({...prev,festivos:arr}));
+    setShowFestivos(false);
+  }
+
+  const daysInMonth=getDaysInMonth(curYear,curMonth);
+  const firstDay=firstDayOfMonth(curYear,curMonth);
+  const todayKey=dateKey(today);
+  const festivos=legal.festivos||[];
+
+  const monthKeys=Array.from({length:daysInMonth},(_,i)=>dateKey(new Date(curYear,curMonth,i+1)));
+  const byInt={}; INTENSIDAD.forEach(i=>{byInt[i.id]=0;});
+  monthKeys.forEach(k=>{const id=calData[k]?.intensidad;if(id)byInt[id]=(byInt[id]||0)+1;});
+  const festivosMes=monthKeys.filter(k=>{const d=new Date(k+"T12:00:00");return isFestivo(d,festivos);}).length;
+
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:16}}>
+      {/* Header */}
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+        <button onClick={prevMonth} style={{background:C.panel,border:\`1px solid \${C.border}\`,borderRadius:10,padding:"8px 14px",cursor:"pointer",fontSize:18,color:C.muted}}>←</button>
+        <div style={{textAlign:"center"}}>
+          <div style={{fontWeight:900,color:C.choco,fontSize:22}}>{MONTHS[curMonth]}</div>
+          <div style={{fontSize:13,color:C.muted}}>{curYear}</div>
+        </div>
+        <button onClick={nextMonth} style={{background:C.panel,border:\`1px solid \${C.border}\`,borderRadius:10,padding:"8px 14px",cursor:"pointer",fontSize:18,color:C.muted}}>→</button>
+      </div>
+
+      {/* Resumen mes */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8}}>
+        {INTENSIDAD.filter((_,i)=>i<3).map(int=>(
+          <div key={int.id} style={{background:int.bg,border:\`1px solid \${int.color}33\`,borderRadius:10,padding:"8px",textAlign:"center"}}>
+            <div style={{fontSize:18}}>{int.emoji}</div>
+            <div style={{fontSize:20,fontWeight:900,color:int.color}}>{byInt[int.id]||0}</div>
+            <div style={{fontSize:9,color:C.muted,fontWeight:700}}>{int.label}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8}}>
+        {INTENSIDAD.filter((_,i)=>i>=3).map(int=>(
+          <div key={int.id} style={{background:int.bg,border:\`1px solid \${int.color}33\`,borderRadius:10,padding:"8px",textAlign:"center"}}>
+            <div style={{fontSize:18}}>{int.emoji}</div>
+            <div style={{fontSize:20,fontWeight:900,color:int.color}}>{byInt[int.id]||0}</div>
+            <div style={{fontSize:9,color:C.muted,fontWeight:700}}>{int.label}</div>
+          </div>
+        ))}
+        <div style={{background:C.tanPale,border:\`1px solid \${C.tan}33\`,borderRadius:10,padding:"8px",textAlign:"center"}}>
+          <div style={{fontSize:18}}>🎊</div>
+          <div style={{fontSize:20,fontWeight:900,color:C.tan}}>{festivosMes}</div>
+          <div style={{fontSize:9,color:C.muted,fontWeight:700}}>Festivos</div>
+        </div>
+      </div>
+
+      {/* Calendario */}
+      <div style={{background:C.surface,borderRadius:16,border:\`1px solid \${C.border}\`,overflow:"hidden"}}>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",background:C.choco}}>
+          {DAYS.map((d,i)=>(
+            <div key={i} style={{padding:"10px 0",textAlign:"center",fontSize:11,fontWeight:700,color:i===0?C.tanPale:"#ffffff77"}}>{d}</div>
+          ))}
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)"}}>
+          {Array(firstDay).fill(null).map((_,i)=>(
+            <div key={\`b\${i}\`} style={{minHeight:60,background:C.panel+"44",borderBottom:\`1px solid \${C.border}\`,borderRight:\`1px solid \${C.border}\`}}/>
+          ))}
+          {Array.from({length:daysInMonth},(_,i)=>i+1).map(day=>{
+            const date=new Date(curYear,curMonth,day);
+            const key=dateKey(date);
+            const dow=date.getDay();
+            const ev=calData[key];
+            const int=ev?INTENSIDAD.find(i=>i.id===ev.intensidad):null;
+            const isFest=isFestivo(date,festivos);
+            const isToday=key===todayKey;
+            const isDom=dow===0;
+            const colIdx=(firstDay+day-1)%7;
+            return (
+              <div key={day} onClick={()=>openDayModal(day)}
+                style={{minHeight:60,padding:"5px",cursor:"pointer",
+                  background:int?int.bg:isFest?"#FDF0DC44":isDom?"#C8955A06":"transparent",
+                  borderBottom:\`1px solid \${C.border}\`,
+                  borderRight:colIdx===6?"none":\`1px solid \${C.border}\`,transition:"all .1s"}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:2}}>
+                  <div style={{width:22,height:22,borderRadius:"50%",background:isToday?C.rose:"transparent",
+                    display:"flex",alignItems:"center",justifyContent:"center",
+                    fontWeight:isToday?900:700,fontSize:12,
+                    color:isToday?"#fff":isDom||isFest?C.tan:C.choco}}>{day}</div>
+                  <span style={{fontSize:12}}>{int?.emoji||(isFest?"🎊":"")}</span>
+                </div>
+                {ev?.evento&&<div style={{fontSize:8,fontWeight:700,color:int?.color||C.purple,
+                  background:"#fff",borderRadius:3,padding:"1px 3px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{ev.evento}</div>}
+                {ev&&<div style={{fontSize:7,color:int?.color||C.muted,fontWeight:700,marginTop:1}}>{ev.min}–{ev.max}p</div>}
+                {isFest&&!ev&&<div style={{fontSize:7,color:C.tan,fontWeight:700}}>Festivo</div>}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Festivos config */}
+      <div style={{background:C.surface,borderRadius:14,border:\`1px solid \${C.border}\`,padding:16}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:showFestivos?12:0}}>
+          <div>
+            <div style={{fontWeight:900,color:C.choco,fontSize:15}}>🎊 Festivos Colombia {curYear}</div>
+            <div style={{fontSize:11,color:C.muted,marginTop:2}}>
+              {(legal.festivos||[]).length} festivos configurados · los días festivos aplican recargo dominical
+            </div>
+          </div>
+          <Btn sm v="panel" onClick={()=>setShowFestivos(s=>!s)}>{showFestivos?"Cerrar":"✏️ Editar"}</Btn>
+        </div>
+        {showFestivos&&(
+          <div style={{marginTop:12}}>
+            <div style={{fontSize:11,color:C.muted,marginBottom:8}}>
+              Un festivo por línea en formato MM-DD (ej: 01-01 para Año Nuevo, 12-25 para Navidad)
+            </div>
+            <textarea value={festivosText} onChange={e=>setFestivosText(e.target.value)} rows={8}
+              style={{width:"100%",border:\`1.5px solid \${C.border}\`,borderRadius:9,padding:"10px 12px",
+                fontSize:13,fontFamily:"monospace",color:C.text,background:C.panel,outline:"none",
+                boxSizing:"border-box",resize:"vertical"}}/>
+            <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:10}}>
+              <Btn v="ghost" sm onClick={()=>setShowFestivos(false)}>Cancelar</Btn>
+              <Btn v="rose" sm onClick={saveFestivos}>Guardar festivos</Btn>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Needs summary */}
+      <div style={{background:C.surface,borderRadius:14,border:\`1px solid \${C.border}\`,padding:16}}>
+        <div style={{fontWeight:900,color:C.choco,fontSize:15,marginBottom:10}}>👥 Configuración base de personas</div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:6}}>
+          {needs.map(nd=>{
+            const isDom=nd.dia===0||nd.dia===6;
+            return (
+              <div key={nd.dia} style={{background:isDom?C.tanPale:C.panel,border:\`1px solid \${isDom?C.tan+"44":C.border}\`,borderRadius:10,padding:"8px 4px",textAlign:"center"}}>
+                <div style={{fontSize:10,fontWeight:900,color:isDom?C.tan:C.muted,marginBottom:3}}>{DAYS[nd.dia]}</div>
+                <div style={{fontSize:11,fontWeight:700,color:C.green}}>{nd.min}</div>
+                <div style={{fontSize:8,color:C.muted}}>mín</div>
+                <div style={{width:1,height:6,background:C.border,margin:"2px auto"}}/>
+                <div style={{fontSize:11,fontWeight:700,color:C.rose}}>{nd.max}</div>
+                <div style={{fontSize:8,color:C.muted}}>máx</div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* MODAL: día */}
+      {dayModal&&(
+        <Modal title={\`📅 \${dayModal.date.getDate()} de \${MONTHS[dayModal.date.getMonth()]}\`} onClose={()=>setDayModal(null)}>
+          <div style={{fontSize:12,color:C.muted,marginBottom:16}}>
+            {DAYS_FULL[dayModal.date.getDay()]}
+            {dayModal.date.getDay()===0&&<span style={{color:C.tan,fontWeight:700}}> · Dominical</span>}
+            {isFestivo(dayModal.date,legal.festivos||[])&&<span style={{color:C.tan,fontWeight:700}}> · 🎊 Festivo</span>}
+          </div>
+          <div style={{marginBottom:16}}>
+            <div style={{fontSize:11,fontWeight:700,color:C.muted,marginBottom:10}}>INTENSIDAD DEL DÍA</div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+              {INTENSIDAD.map(int=>(
+                <div key={int.id} onClick={()=>setSelInten(int.id)}
+                  style={{display:"flex",alignItems:"center",gap:8,padding:"10px 12px",
+                    background:selInten===int.id?int.bg:C.panel,border:\`2px solid \${selInten===int.id?int.color:C.border}\`,
+                    borderRadius:12,cursor:"pointer",transition:"all .12s"}}>
+                  <span style={{fontSize:20}}>{int.emoji}</span>
+                  <div style={{flex:1}}><div style={{fontWeight:700,color:selInten===int.id?int.color:C.choco,fontSize:13}}>{int.label}</div></div>
+                  {selInten===int.id&&<div style={{fontSize:16,color:int.color}}>✓</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+          <div style={{background:C.panel,borderRadius:12,padding:"14px 16px",marginBottom:14}}>
+            <div style={{fontSize:11,fontWeight:700,color:C.muted,marginBottom:12}}>PERSONAS ESTE DÍA</div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
+              <div>
+                <div style={{fontSize:11,fontWeight:700,color:C.green,marginBottom:8}}>MÍNIMO</div>
+                <Spinner value={selMin} onChange={v=>setSelMin(Math.min(v,selMax))} min={0} max={20} color={C.green}/>
+              </div>
+              <div>
+                <div style={{fontSize:11,fontWeight:700,color:C.rose,marginBottom:8}}>MÁXIMO</div>
+                <Spinner value={selMax} onChange={v=>setSelMax(Math.max(v,selMin))} min={0} max={20} color={C.rose}/>
+              </div>
+            </div>
+          </div>
+          <div style={{marginBottom:12}}>
+            <label style={{fontSize:11,fontWeight:700,color:C.muted,display:"block",marginBottom:6}}>NOMBRE DEL EVENTO</label>
+            <Inp value={selEvento} onChange={setSelEvento} placeholder="Ej: Día de la madre, Feria..."/>
+          </div>
+          <div style={{marginBottom:18}}>
+            <label style={{fontSize:11,fontWeight:700,color:C.muted,display:"block",marginBottom:6}}>NOTA</label>
+            <Inp value={selNota} onChange={setSelNota} placeholder="Notas adicionales..."/>
+          </div>
+          <div style={{display:"flex",gap:10,justifyContent:"space-between"}}>
+            {dayModal.existing&&<Btn v="danger" sm onClick={handleRemove}>🗑 Borrar</Btn>}
+            <div style={{display:"flex",gap:10,marginLeft:"auto"}}>
+              <Btn v="ghost" onClick={()=>setDayModal(null)}>Cancelar</Btn>
+              <Btn v="rose" onClick={handleSave} disabled={!selInten}>Guardar</Btn>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ─── DASHBOARD ────────────────────────────────────────────────────────────────
+function Dashboard({ employees, allWeekData, legal, today, setView, calData }) {
+  const q=getQuincena(today);
+  const daysLeft=Math.ceil((q.pago-today)/(1000*60*60*24));
+  const stats=useMemo(()=>{
+    const work=allWeekData.filter(c=>c.estado==="work"&&c.entrada&&c.salida);
+    let totalPago=0,totalH=0,domCount=0;
+    work.forEach(c=>{
+      const emp=employees.find(e=>e.id===c.empId);if(!emp)return;
+      const date=new Date(); // approximate
+      try{const r=calcRecargos(c.entrada,c.salida,date,legal,emp.salarioBase);totalPago+=r.pago;totalH+=r.totalH;}catch{}
+      if(c.dia===0)domCount++;
+    });
+    return {totalPago,totalH,domCount,turnos:work.length};
+  },[allWeekData,employees,legal]);
+  const empStats=useMemo(()=>employees.map(e=>{
+    const my=allWeekData.filter(c=>c.empId===e.id&&c.estado==="work"&&c.entrada&&c.salida);
+    let pago=0,h=0;
+    my.forEach(c=>{try{const r=calcRecargos(c.entrada,c.salida,new Date(),legal,e.salarioBase);pago+=r.pago;h+=r.totalH;}catch{}});
+    return {...e,h,turnos:my.length,pago};
+  }),[employees,allWeekData,legal]);
+  const upcoming=Object.entries(calData).filter(([k,v])=>v&&new Date(k+"T12:00:00")>=today).sort(([a],[b])=>a.localeCompare(b)).slice(0,4);
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:16}}>
+      <div style={{background:\`linear-gradient(135deg,\${C.choco},\${C.chocoMid})\`,borderRadius:18,padding:"22px 24px",color:"#fff",display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:12}}>
+        <div>
+          <div style={{fontSize:11,opacity:.5,fontWeight:700,letterSpacing:1}}>QUINCENA</div>
+          <div style={{fontSize:24,fontWeight:900,marginTop:4}}>📅 {q.label}</div>
+          <div style={{fontSize:13,opacity:.6,marginTop:4}}>Pago: <strong>{q.pago.getDate()} de {MONTHS[q.pago.getMonth()]}</strong>
+            {daysLeft>=0&&<span style={{marginLeft:8,background:"#ffffff18",borderRadius:8,padding:"2px 8px",fontSize:11}}>en {daysLeft}d</span>}</div>
+        </div>
+        <div style={{textAlign:"right"}}>
+          <div style={{fontSize:11,opacity:.5,fontWeight:700}}>NÓMINA EST.</div>
+          <div style={{fontSize:34,fontWeight:900,color:C.tanPale}}>{fmt(stats.totalPago)}</div>
+        </div>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,1fr)",gap:10}}>
+        {[{label:"Horas totales",val:fmtHr(stats.totalH),icon:"⏱",color:C.choco},{label:"Turnos",val:stats.turnos,icon:"📋",color:C.rose},
+          {label:"Dominicales",val:stats.domCount,icon:"🌟",color:C.tan},{label:"Empleados",val:employees.length,icon:"👥",color:C.green}
+        ].map(k=>(
+          <div key={k.label} style={{background:C.surface,borderRadius:12,border:\`1px solid \${C.border}\`,padding:"14px 16px"}}>
+            <div style={{fontSize:20,marginBottom:4}}>{k.icon}</div>
+            <div style={{fontSize:26,fontWeight:900,color:k.color}}>{k.val}</div>
+            <div style={{fontSize:11,color:C.muted,fontWeight:700}}>{k.label}</div>
+          </div>
+        ))}
+      </div>
+      {upcoming.length>0&&(
+        <div style={{background:C.surface,borderRadius:14,border:\`1px solid \${C.border}\`,padding:16}}>
+          <div style={{fontWeight:900,color:C.choco,fontSize:15,marginBottom:12}}>📅 Próximos eventos</div>
+          {upcoming.map(([k,v])=>{
+            const d=new Date(k+"T12:00:00");const int=INTENSIDAD.find(i=>i.id===v.intensidad);
+            return (<div key={k} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8,background:int?.bg||C.panel,borderRadius:10,padding:"8px 12px"}}>
+              <span style={{fontSize:20}}>{int?.emoji||"📅"}</span>
+              <div style={{flex:1}}>
+                <div style={{fontWeight:700,color:C.choco,fontSize:13}}>{v.evento||int?.label||"Evento"} — {d.getDate()} de {MONTHS[d.getMonth()]}</div>
+                {v.nota&&<div style={{fontSize:11,color:C.muted}}>{v.nota}</div>}
+              </div>
+              <div style={{fontSize:11,fontWeight:700,color:int?.color||C.muted}}>{v.min}–{v.max}p</div>
+            </div>);
+          })}
+        </div>
+      )}
+      <div style={{background:C.surface,borderRadius:14,border:\`1px solid \${C.border}\`,padding:16}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+          <div style={{fontWeight:900,color:C.choco,fontSize:15}}>👥 Personal</div>
+          <button onClick={()=>setView("schedule")} style={{background:"none",border:"none",cursor:"pointer",color:C.rose,fontWeight:700,fontSize:13}}>Ver →</button>
+        </div>
+        {empStats.map(e=>(
+          <div key={e.id} style={{display:"flex",alignItems:"center",gap:10,marginBottom:12}}>
+            <div style={{width:34,height:34,borderRadius:9,flexShrink:0,background:e.color+"22",border:\`2px solid \${e.color}\`,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:900,color:e.color,fontSize:16}}>{e.nombre[0]}</div>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}>
+                <span style={{fontWeight:700,color:C.choco,fontSize:13}}>{e.nombre}</span>
+                <span style={{fontWeight:900,color:C.tan,fontSize:12}}>{fmt(e.pago)}</span>
+              </div>
+              <div style={{display:"flex",alignItems:"center",gap:6}}>
+                <div style={{flex:1,background:C.border,borderRadius:4,height:5}}>
+                  <div style={{width:\`\${Math.min(100,(e.h/MAX_H)*100)}%\`,height:"100%",background:e.color,borderRadius:4}}/>
+                </div>
+                <span style={{fontSize:10,color:C.muted}}>{fmtHr(e.h)} · {e.turnos}t</span>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── EMPLOYEES ────────────────────────────────────────────────────────────────
+function Employees({ employees, setEmployees, legal }) {
+  const [modal,setModal]=useState(null);
+  const [form,setForm]=useState({nombre:"",cargo:"",salarioBase:1300000,color:C.rose});
+  const [editId,setEditId]=useState(null);
+  const PAL=["#D4727A","#5878C8","#3D8A68","#C8955A","#6B5BCD","#C07830","#5C3828","#2C7868"];
+  function openAdd(){setForm({nombre:"",cargo:"",salarioBase:1300000,color:C.rose});setEditId(null);setModal("f");}
+  function openEdit(e){setForm({nombre:e.nombre,cargo:e.cargo,salarioBase:e.salarioBase,color:e.color});setEditId(e.id);setModal("f");}
+  function save(){const d={...form,salarioBase:parseFloat(form.salarioBase)||1300000};if(editId)setEmployees(p=>p.map(e=>e.id===editId?{...e,...d}:e));else setEmployees(p=>[...p,{id:Date.now(),...d}]);setModal(null);}
+  const vH=e=>Math.round(e.salarioBase/240);
+  const jIni=legal.jornadaInicio||"11:00",jFin=legal.jornadaFin||"19:00";
+  const hT=legal.horasJornada||7;
+  return (
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+        <div style={{fontWeight:900,color:C.choco,fontSize:18}}>Personal</div>
+        <Btn v="rose" sm onClick={openAdd}>+ Agregar</Btn>
+      </div>
+      <div style={{display:"flex",flexDirection:"column",gap:12}}>
+        {employees.map(emp=>(
+          <div key={emp.id} style={{background:C.surface,borderRadius:14,border:\`1px solid \${C.border}\`,padding:16}}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:14}}>
+              <div style={{display:"flex",gap:10,alignItems:"center"}}>
+                <div style={{width:44,height:44,borderRadius:12,background:emp.color+"22",border:\`2px solid \${emp.color}\`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,fontWeight:900,color:emp.color}}>{emp.nombre[0]}</div>
+                <div><div style={{fontWeight:900,color:C.choco,fontSize:15}}>{emp.nombre}</div><div style={{fontSize:11,color:C.muted}}>{emp.cargo}</div></div>
+              </div>
+              <div style={{display:"flex",gap:6}}><Btn sm v="panel" onClick={()=>openEdit(emp)}>✏️</Btn><Btn sm v="danger" onClick={()=>setEmployees(p=>p.filter(e=>e.id!==emp.id))}>🗑</Btn></div>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+              {[{l:"Salario base",v:fmt(emp.salarioBase),c:C.tan},{l:"Hora ordinaria",v:fmt(vH(emp)),c:C.choco},
+                {l:\`Dom/Festivo +\${legal.recargo_dominical_pct}%\`,v:fmt(vH(emp)*(1+legal.recargo_dominical_pct/100)),c:C.tan},
+                {l:"Nocturno +35%",v:fmt(vH(emp)*(1+legal.recargo_nocturno_pct/100)),c:C.purple},
+                {l:"Extra diurno",v:fmt(vH(emp)*(1+legal.recargo_extra_diurno_pct/100)),c:C.amber},
+                {l:"Extra nocturno",v:fmt(vH(emp)*(1+legal.recargo_extra_nocturno_pct/100)),c:C.amber},
+                {l:\`Turno ord. (\${hT}h)\`,v:fmt(vH(emp)*hT),c:C.choco},
+                {l:\`Turno dom. (\${hT}h)\`,v:fmt(vH(emp)*hT*(1+legal.recargo_dominical_pct/100)),c:C.tan},
+              ].map(r=>(<div key={r.l} style={{background:C.panel,borderRadius:9,padding:"8px 10px"}}>
+                <div style={{fontSize:9,color:C.muted,fontWeight:700}}>{r.l.toUpperCase()}</div>
+                <div style={{fontWeight:900,color:r.c,fontSize:14,marginTop:2}}>{r.v}</div>
+              </div>))}
+            </div>
+          </div>
+        ))}
+      </div>
+      {modal==="f"&&(
+        <Modal title={editId?"Editar":"Nuevo empleado"} onClose={()=>setModal(null)}>
+          <div style={{display:"flex",flexDirection:"column",gap:14}}>
+            {[{l:"Nombre",k:"nombre",p:"Nombre y apellido"},{l:"Cargo",k:"cargo",p:"Ej: Pastelera..."}].map(f=>(
+              <div key={f.k}><label style={{fontSize:12,fontWeight:700,color:C.muted,display:"block",marginBottom:5}}>{f.l.toUpperCase()}</label>
+                <Inp value={form[f.k]} onChange={v=>setForm({...form,[f.k]:v})} placeholder={f.p}/></div>
+            ))}
+            <div><label style={{fontSize:12,fontWeight:700,color:C.muted,display:"block",marginBottom:5}}>SALARIO BASE (COP)</label>
+              <Inp type="number" value={form.salarioBase} onChange={v=>setForm({...form,salarioBase:v})}/></div>
+            <div><label style={{fontSize:12,fontWeight:700,color:C.muted,display:"block",marginBottom:8}}>COLOR</label>
+              <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                {PAL.map(col=><div key={col} onClick={()=>setForm({...form,color:col})} style={{width:30,height:30,borderRadius:"50%",background:col,cursor:"pointer",border:\`3px solid \${form.color===col?C.choco:"transparent"}\`}}/>)}
+              </div></div>
+            <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}><Btn v="ghost" onClick={()=>setModal(null)}>Cancelar</Btn><Btn v="rose" onClick={save}>{editId?"Guardar":"Crear"}</Btn></div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ─── QUINCENA ─────────────────────────────────────────────────────────────────
+function Quincena({ employees, allWeekData, legal, today }) {
+  const q=getQuincena(today);
+  const data=useMemo(()=>employees.map(emp=>{
+    const my=allWeekData.filter(c=>c.empId===emp.id&&c.estado==="work"&&c.entrada&&c.salida);
+    const breakdown={ord:0,noct:0,dom:0,domNoct:0,xDia:0,xNoct:0,xDom:0,xDomNoct:0};
+    let totalPago=0,totalH=0;
+    my.forEach(c=>{
+      try{
+        const date=new Date(); // approximate
+        const r=calcRecargos(c.entrada,c.salida,date,legal,emp.salarioBase);
+        breakdown.ord+=r.hOrd; breakdown.noct+=r.hNoct; breakdown.dom+=r.hDom;
+        breakdown.domNoct+=r.hDomNoct; breakdown.xDia+=r.hXDia; breakdown.xNoct+=r.hXNoct;
+        breakdown.xDom+=r.hXDom; breakdown.xDomNoct+=r.hXDomNoct;
+        totalPago+=r.pago; totalH+=r.totalH;
+      }catch{}
+    });
+    return {...emp,breakdown,totalPago,turnos:my.length,totalH};
+  }),[employees,allWeekData,legal]);
+  const total=data.reduce((a,d)=>a+d.totalPago,0);
+  const vH=e=>Math.round(e.salarioBase/240);
+  const ITEMS=[
+    {k:"ord",     emoji:"☀️",  label:"Ordinario",           pct:0,                                  color:C.green  },
+    {k:"noct",    emoji:"🌙",  label:"Nocturno",            pct:legal.recargo_nocturno_pct,         color:C.purple },
+    {k:"dom",     emoji:"🌟",  label:"Dominical",           pct:legal.recargo_dominical_pct,        color:C.tan    },
+    {k:"domNoct", emoji:"🌟🌙",label:"Dom. nocturno",       pct:legal.recargo_dominical_pct+legal.recargo_nocturno_pct, color:C.amber},
+    {k:"xDia",    emoji:"⚡",  label:"Extra diurno",       pct:legal.recargo_extra_diurno_pct,     color:C.amber  },
+    {k:"xNoct",   emoji:"⚡🌙",label:"Extra nocturno",     pct:legal.recargo_extra_nocturno_pct,   color:C.amber  },
+    {k:"xDom",    emoji:"⚡🌟",label:"Extra dominical",    pct:legal.recargo_extra_dominical_pct,  color:C.rose   },
+    {k:"xDomNoct",emoji:"⚡🌟🌙",label:"Extra dom.noct.", pct:legal.recargo_extra_dom_noct_pct,   color:C.red    },
+  ];
+  return (
+    <div>
+      <div style={{background:\`linear-gradient(135deg,\${C.choco},\${C.chocoMid})\`,borderRadius:18,padding:"20px 22px",color:"#fff",marginBottom:16,display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:12}}>
+        <div>
+          <div style={{fontSize:11,opacity:.5,fontWeight:700}}>LIQUIDACIÓN</div>
+          <div style={{fontSize:22,fontWeight:900,marginTop:4}}>📅 {q.label}</div>
+          <div style={{fontSize:12,opacity:.6,marginTop:3}}>Pago: <strong>{q.pago.getDate()} de {MONTHS[q.pago.getMonth()]}</strong></div>
+        </div>
+        <div style={{textAlign:"right"}}>
+          <div style={{fontSize:11,opacity:.5,fontWeight:700}}>TOTAL</div>
+          <div style={{fontSize:36,fontWeight:900,color:C.tanPale}}>{fmt(total)}</div>
+        </div>
+      </div>
+      {data.map(emp=>(
+        <div key={emp.id} style={{background:C.surface,borderRadius:14,border:\`1px solid \${C.border}\`,padding:16,marginBottom:12}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+            <div style={{display:"flex",gap:10,alignItems:"center"}}>
+              <div style={{width:38,height:38,borderRadius:10,background:emp.color+"22",border:\`2px solid \${emp.color}\`,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:900,color:emp.color,fontSize:18}}>{emp.nombre[0]}</div>
+              <div><div style={{fontWeight:900,color:C.choco,fontSize:14}}>{emp.nombre}</div>
+                <div style={{fontSize:11,color:C.muted}}>{emp.cargo} · {emp.turnos}t · {fmtHr(emp.totalH)}</div></div>
+            </div>
+            <div style={{textAlign:"right"}}><div style={{fontSize:10,color:C.muted,fontWeight:700}}>A PAGAR</div>
+              <div style={{fontSize:22,fontWeight:900,color:C.tan}}>{fmt(emp.totalPago)}</div></div>
+          </div>
+          {emp.turnos>0&&(
+            <div style={{display:"flex",flexDirection:"column",gap:5}}>
+              {ITEMS.map(item=>{const h=emp.breakdown[item.k]||0;if(h<0.01)return null;
+                const pago=h*vH(emp)*(1+item.pct/100);
+                return (<div key={item.k} style={{display:"flex",alignItems:"center",gap:8,background:C.panel,borderRadius:9,padding:"7px 12px"}}>
+                  <span style={{fontSize:14}}>{item.emoji}</span>
+                  <div style={{flex:1}}><div style={{fontSize:12,fontWeight:700,color:item.color}}>{item.label}{item.pct>0?\` +\${item.pct}%\`:""}</div>
+                    <div style={{fontSize:10,color:C.muted}}>{fmtHr(h)} × {fmt(vH(emp)*(1+item.pct/100))}/h</div></div>
+                  <div style={{fontWeight:900,color:item.color,fontSize:14}}>{fmt(pago)}</div>
+                </div>);
+              })}
+            </div>
+          )}
+          {emp.turnos===0&&<div style={{color:C.muted,fontSize:13,textAlign:"center",padding:"6px 0"}}>Sin turnos</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ─── SETTINGS ─────────────────────────────────────────────────────────────────
+function Settings({ legal, setLegal }) {
+  const [form,setForm]=useState({...legal,festivos:(legal.festivos||[]).join(", ")});
+  const [saved,setSaved]=useState(false);
+  function save(){
+    const festivos=String(form.festivos||"").split(/[\\n,;]/).map(s=>s.trim()).filter(s=>/^\\d{2}-\\d{2}$/.test(s));
+    const parsed=Object.fromEntries(Object.entries(form).filter(([k])=>k!=="festivos").map(([k,v])=>[k,parseFloat(v)||v]));
+    setLegal({...parsed,festivos});
+    setSaved(true); setTimeout(()=>setSaved(false),2500);
+  }
+  const vH=Math.round(parseFloat(form.salarioMinimo)/240);
+  const hT=parseFloat(form.horasJornada)||7;
+  const CAMPOS=[
+    {l:"Salario mínimo mensual (COP)",k:"salarioMinimo",h:"Base para calcular hora ordinaria"},
+    {l:"Hora inicio turno oficial",k:"jornadaInicio",h:"Ej: 11:00 — Lala Cookies",t:"time"},
+    {l:"Hora fin turno oficial",k:"jornadaFin",h:"Ej: 19:00 — Lala Cookies",t:"time"},
+    {l:"Horas efectivas por jornada",k:"horasJornada",h:"Sin contar almuerzo (Lala: 7h)"},
+    {l:"Inicio jornada nocturna (hora)",k:"horaNocturnaInicio",h:"21 = 9 PM"},
+    {l:"Fin jornada nocturna (hora)",k:"horaNocturnaFin",h:"6 = 6 AM"},
+    {l:"Recargo nocturno %",k:"recargo_nocturno_pct",h:"Legal Colombia: 35%"},
+    {l:"Dominical / festivo %",k:"recargo_dominical_pct",h:"Legal Colombia: 75%"},
+    {l:"Extra diurno %",k:"recargo_extra_diurno_pct",h:"Legal Colombia: 25%"},
+    {l:"Extra nocturno %",k:"recargo_extra_nocturno_pct",h:"Legal Colombia: 75%"},
+    {l:"Extra dominical %",k:"recargo_extra_dominical_pct",h:"Legal Colombia: 100%"},
+    {l:"Extra dominical nocturno %",k:"recargo_extra_dom_noct_pct",h:"Legal Colombia: 150%"},
+  ];
+  // Live table rows
+  const TABLE=[
+    {label:"Hora ordinaria",       pct:0,                                               color:C.green },
+    {label:"Hora nocturna",        pct:parseFloat(form.recargo_nocturno_pct)||35,       color:C.purple},
+    {label:"Dom. / festivo",       pct:parseFloat(form.recargo_dominical_pct)||75,      color:C.tan   },
+    {label:"Dom. nocturna",        pct:(parseFloat(form.recargo_dominical_pct)||75)+(parseFloat(form.recargo_nocturno_pct)||35), color:C.amber},
+    {label:"Extra diurna",         pct:parseFloat(form.recargo_extra_diurno_pct)||25,   color:C.amber },
+    {label:"Extra nocturna",       pct:parseFloat(form.recargo_extra_nocturno_pct)||75, color:C.amber },
+    {label:"Extra dominical",      pct:parseFloat(form.recargo_extra_dominical_pct)||100,color:C.rose },
+    {label:"Extra dom. nocturna",  pct:parseFloat(form.recargo_extra_dom_noct_pct)||150,color:C.red  },
+  ];
+  return (
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+        <div style={{fontWeight:900,color:C.choco,fontSize:18}}>⚖️ Configuración legal</div>
+        <Btn v="tan" sm onClick={save}>{saved?"✅ Guardado":"💾 Guardar"}</Btn>
+      </div>
+      {/* Live table */}
+      <div style={{background:C.tanPale,border:\`1px solid \${C.tan}44\`,borderRadius:14,padding:16,marginBottom:18}}>
+        <div style={{fontWeight:700,color:C.tan,fontSize:12,marginBottom:10}}>📊 TABLA EN TIEMPO REAL — TURNO {form.jornadaInicio||"11:00"}–{form.jornadaFin||"19:00"} ({hT}h)</div>
+        {TABLE.map(r=>(
+          <div key={r.label} style={{display:"flex",alignItems:"center",gap:10,background:C.surface,borderRadius:9,padding:"7px 12px",marginBottom:5}}>
+            <div style={{flex:1}}><div style={{fontSize:12,fontWeight:700,color:r.color}}>{r.label}</div>
+              {r.pct>0&&<div style={{fontSize:10,color:C.muted}}>+{r.pct}% sobre ordinario</div>}</div>
+            <div style={{textAlign:"right"}}>
+              <div style={{fontSize:10,color:C.muted}}>{fmt(vH*(1+r.pct/100))}/h</div>
+              <div style={{fontWeight:900,color:r.color,fontSize:15}}>{fmt(hT*vH*(1+r.pct/100))}/turno</div>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div style={{display:"flex",flexDirection:"column",gap:14}}>
+        {CAMPOS.map(f=>(
+          <div key={f.k}>
+            <label style={{fontSize:11,fontWeight:700,color:C.muted,display:"block",marginBottom:5}}>{f.l.toUpperCase()}</label>
+            <Inp type={f.t||"number"} value={form[f.k]||""} onChange={v=>setForm({...form,[f.k]:v})}/>
+            <div style={{fontSize:10,color:C.muted,marginTop:3}}>{f.h}</div>
+          </div>
+        ))}
+        <div>
+          <label style={{fontSize:11,fontWeight:700,color:C.muted,display:"block",marginBottom:5}}>FESTIVOS COLOMBIA (MM-DD, uno por línea)</label>
+          <textarea value={form.festivos} onChange={e=>setForm({...form,festivos:e.target.value})} rows={6}
+            style={{width:"100%",border:\`1.5px solid \${C.border}\`,borderRadius:9,padding:"10px 12px",fontSize:12,
+              fontFamily:"monospace",color:C.text,background:C.panel,outline:"none",boxSizing:"border-box",resize:"vertical"}}/>
+          <div style={{fontSize:10,color:C.muted,marginTop:3}}>Los días festivos aplican recargo dominical automáticamente</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+// ─── EXPORT VIEW ──────────────────────────────────────────────────────────────
+function ExportView({ employees, allWeekData, legal, needs, calData,
+  setEmployees, setAllWeekData, setLegal, setNeeds, setCalData,
+  weeks }) {
+  const today = new Date();
+  const q = getQuincena(today);
+  const [tab, setTab]         = useState("backup");   // backup | semana | quincena
+  const [previewWeek, setPreviewWeek] = useState(null);
+  const [savedMsg, setSavedMsg]   = useState(null);
+  const [importMsg, setImportMsg] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const [copied, setCopied]   = useState(false);
+
+  const state = { employees, allWeekData, legal, needs, calData, weeks };
+  const jsonStr = JSON.stringify({ ...state, _v:2, _ts:new Date().toISOString() }, null, 2);
+
+  // ── STORAGE BACKUP ────────────────────────────────────────────────────────
+  function handleSaveStorage() {
+    try {
+      localStorage.setItem("lala-backup", jsonStr);
+      setSavedMsg({ ok:true, ts:new Date().toLocaleString("es-CO") });
+    } catch(e) {
+      setSavedMsg({ ok:false, ts:null });
+    }
+  }
+
+  function handleLoadStorage() {
+    try {
+      const raw = localStorage.getItem("lala-backup");
+      if(!raw) { setImportMsg({ ok:false, msg:"No hay backup guardado aún." }); return; }
+      const data = JSON.parse(raw);
+      if(data.employees)   setEmployees(data.employees);
+      if(data.allWeekData) setAllWeekData(data.allWeekData);
+      if(data.legal)       setLegal(data.legal);
+      if(data.needs)       setNeeds(data.needs);
+      if(data.calData)     setCalData(data.calData);
+      setImportMsg({ ok:true, msg:\`✅ Restaurado: \${new Date(data._ts||Date.now()).toLocaleString("es-CO")}\` });
+    } catch(e) {
+      setImportMsg({ ok:false, msg:"❌ Error al restaurar el backup." });
+    }
+  }
+
+  function handleCopyJSON() {
+    navigator.clipboard.writeText(jsonStr).then(()=>{
+      setCopied(true); setTimeout(()=>setCopied(false), 2500);
+    });
+  }
+
+  function handlePasteImport() {
+    navigator.clipboard.readText().then(text=>{
+      try {
+        const data = JSON.parse(text);
+        if(data.employees)   setEmployees(data.employees);
+        if(data.allWeekData) setAllWeekData(data.allWeekData);
+        if(data.legal)       setLegal(data.legal);
+        if(data.needs)       setNeeds(data.needs);
+        if(data.calData)     setCalData(data.calData);
+        setImportMsg({ ok:true, msg:\`✅ Datos restaurados desde portapapeles\` });
+      } catch {
+        setImportMsg({ ok:false, msg:"❌ El texto del portapapeles no es un backup válido." });
+      }
+    });
+  }
+
+  const hasData = allWeekData.some(c=>c.estado==="work");
+  const derivedWeeks = useMemo(()=>{
+    const ids = [...new Set(allWeekData.map(c=>c.weekId))];
+    return ids.map(id=>{
+      const found = (weeks||[]).find(w=>w.id===id);
+      return found || { id, label:id, sunday:new Date().toISOString() };
+    });
+  },[allWeekData, weeks]);
+
+  // ── PREVIEW DATA ─────────────────────────────────────────────────────────
+  const selWeek = previewWeek ? derivedWeeks.find(w=>w.id===previewWeek) : null;
+  const selWeekData = selWeek ? allWeekData.filter(c=>c.weekId===selWeek.id) : [];
+
+  function getDayDateForWeek(week, dia) {
+    if(!week) return null;
+    const d = new Date(week.sunday); d.setDate(d.getDate()+dia); return d;
+  }
+
+  // ── PRINT ────────────────────────────────────────────────────────────────
+  function handlePrint() { window.print(); }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  const TABS = [
+    { id:"backup",   label:"💾 Backup",   color:C.choco },
+    { id:"semana",   label:"🗓 Horario",   color:C.rose  },
+    { id:"quincena", label:"💰 Quincena",  color:C.tan   },
+  ];
+
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:16}}>
+
+      {/* Tab bar */}
+      <div style={{display:"flex",gap:6,background:C.panel,borderRadius:14,padding:6}}>
+        {TABS.map(t=>(
+          <button key={t.id} onClick={()=>setTab(t.id)}
+            style={{flex:1,padding:"10px 8px",border:"none",borderRadius:10,cursor:"pointer",
+              fontFamily:"inherit",fontWeight:tab===t.id?900:600,fontSize:13,
+              background:tab===t.id?C.surface:"transparent",
+              color:tab===t.id?t.color:C.muted,
+              boxShadow:tab===t.id?"0 2px 8px #00000012":"none",transition:"all .15s"}}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ── TAB: BACKUP ─────────────────────────────────────────── */}
+      {tab==="backup" && (
+        <div style={{display:"flex",flexDirection:"column",gap:14}}>
+
+          {/* Stats */}
+          <div style={{display:"grid",gridTemplateColumns:"repeat(2,1fr)",gap:10}}>
+            {[
+              {icon:"👥",label:"Empleados",        val:employees.length},
+              {icon:"📋",label:"Turnos guardados",  val:allWeekData.filter(c=>c.estado==="work").length},
+              {icon:"📅",label:"Días en calendario",val:Object.keys(calData).length},
+              {icon:"🗓",label:"Semanas creadas",   val:(weeks||[]).length},
+            ].map(k=>(
+              <div key={k.label} style={{background:C.surface,borderRadius:12,border:\`1px solid \${C.border}\`,padding:"14px 16px",display:"flex",alignItems:"center",gap:12}}>
+                <span style={{fontSize:24}}>{k.icon}</span>
+                <div>
+                  <div style={{fontSize:22,fontWeight:900,color:C.choco}}>{k.val}</div>
+                  <div style={{fontSize:11,color:C.muted,fontWeight:700}}>{k.label}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Save to storage */}
+          <div style={{background:C.surface,borderRadius:16,border:\`1px solid \${C.border}\`,overflow:"hidden"}}>
+            <div style={{background:\`linear-gradient(135deg,\${C.choco},\${C.chocoMid})\`,padding:"16px 20px",color:"#fff"}}>
+              <div style={{fontWeight:900,fontSize:15,marginBottom:2}}>☁️ Guardar en esta app</div>
+              <div style={{fontSize:12,opacity:.7}}>Los datos se guardan automáticamente en el artifact y persisten entre sesiones</div>
+            </div>
+            <div style={{padding:16,display:"flex",flexDirection:"column",gap:10}}>
+              {savedMsg && (
+                <div style={{background:savedMsg.ok?C.greenPale:C.redPale,border:\`1px solid \${savedMsg.ok?C.green:C.red}44\`,
+                  borderRadius:10,padding:"10px 14px",fontSize:13,color:savedMsg.ok?C.green:C.red,fontWeight:700}}>
+                  {savedMsg.ok?\`✅ Guardado el \${savedMsg.ts}\`:"❌ Error al guardar. Intenta copiar el JSON."}
+                </div>
+              )}
+              <Btn v="primary" full onClick={handleSaveStorage}>💾 Guardar backup en la app</Btn>
+              <Btn v="ghost" full onClick={handleLoadStorage}>♻️ Restaurar último backup guardado</Btn>
+              {importMsg && (
+                <div style={{background:importMsg.ok?C.greenPale:C.redPale,border:\`1px solid \${importMsg.ok?C.green:C.red}44\`,
+                  borderRadius:10,padding:"10px 14px",fontSize:13,color:importMsg.ok?C.green:C.red,fontWeight:700}}>
+                  {importMsg.msg}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Copy JSON */}
+          <div style={{background:C.surface,borderRadius:16,border:\`1px solid \${C.border}\`,overflow:"hidden"}}>
+            <div style={{background:\`linear-gradient(135deg,\${C.chocoMid},#7B5040)\`,padding:"16px 20px",color:"#fff"}}>
+              <div style={{fontWeight:900,fontSize:15,marginBottom:2}}>📋 Copiar / Pegar datos</div>
+              <div style={{fontSize:12,opacity:.7}}>Copia el JSON y guárdalo en Notas, WhatsApp o Drive como respaldo externo</div>
+            </div>
+            <div style={{padding:16,display:"flex",flexDirection:"column",gap:10}}>
+              <div style={{background:C.panel,borderRadius:10,padding:"10px 14px",fontFamily:"monospace",
+                fontSize:10,color:C.muted,maxHeight:100,overflowY:"auto",wordBreak:"break-all"}}>
+                {jsonStr.slice(0,300)}…
+              </div>
+              <Btn v="rose" full onClick={handleCopyJSON}>
+                {copied?"✅ ¡Copiado!":"📋 Copiar JSON al portapapeles"}
+              </Btn>
+              <Btn v="ghost" full onClick={handlePasteImport}>
+                📂 Pegar JSON desde portapapeles (restaurar)
+              </Btn>
+            </div>
+          </div>
+
+          {/* Instructions */}
+          <div style={{background:C.tanPale,border:\`1px solid \${C.tan}33\`,borderRadius:14,padding:16}}>
+            <div style={{fontWeight:700,color:C.tan,fontSize:13,marginBottom:10}}>💡 Cómo hacer backup externo</div>
+            {[
+              "Toca «Copiar JSON» para copiar todos tus datos.",
+              "Abre WhatsApp, Notes o cualquier app y pega el texto.",
+              "Guárdalo ahí. Cuando quieras restaurar, copia ese texto de vuelta y toca «Pegar JSON».",
+              "También puedes guardar en la app con «Guardar backup» — persiste aunque cierres el navegador.",
+            ].map((t,i)=>(
+              <div key={i} style={{display:"flex",gap:10,marginBottom:6,fontSize:12,color:C.chocoMid}}>
+                <span style={{fontWeight:900,color:C.tan,flexShrink:0}}>{i+1}.</span>
+                <span>{t}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ── TAB: HORARIO SEMANAL ────────────────────────────────── */}
+      {tab==="semana" && (
+        <div style={{display:"flex",flexDirection:"column",gap:14}}>
+          {!hasData && (
+            <div style={{background:C.amberPale,border:\`1px solid \${C.amber}44\`,borderRadius:12,padding:"12px 16px",fontSize:13,color:C.amber}}>
+              ⚠️ Aún no hay turnos asignados. Ve a Horario y asigna turnos primero.
+            </div>
+          )}
+
+          {/* Week selector */}
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            <div style={{fontSize:12,fontWeight:700,color:C.muted,letterSpacing:.3}}>SELECCIONA LA SEMANA A VISUALIZAR</div>
+            {derivedWeeks.length===0 && <div style={{fontSize:13,color:C.muted,padding:"16px 0"}}>Sin semanas con turnos asignados.</div>}
+            {derivedWeeks.map(w=>{
+              const n = allWeekData.filter(c=>c.weekId===w.id&&c.estado==="work").length;
+              const sel = previewWeek===w.id;
+              return (
+                <div key={w.id} onClick={()=>setPreviewWeek(sel?null:w.id)}
+                  style={{display:"flex",alignItems:"center",gap:12,padding:"12px 16px",
+                    background:sel?C.rosePale:C.surface,
+                    border:\`2px solid \${sel?C.rose:C.border}\`,
+                    borderRadius:12,cursor:"pointer",transition:"all .15s"}}>
+                  <span style={{fontSize:22}}>📅</span>
+                  <div style={{flex:1}}>
+                    <div style={{fontWeight:700,color:sel?C.rose:C.choco,fontSize:14}}>{w.label}</div>
+                    <div style={{fontSize:11,color:C.muted}}>{n} turno{n!==1?"s":""}</div>
+                  </div>
+                  {sel && <span style={{color:C.rose,fontWeight:900}}>✓</span>}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Preview */}
+          {selWeek && (
+            <div>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+                <div style={{fontWeight:700,color:C.choco,fontSize:14}}>Vista previa — {selWeek.label}</div>
+                <Btn sm v="rose" onClick={handlePrint}>🖨️ Imprimir / Guardar PDF</Btn>
+              </div>
+
+              {/* === PRINTABLE CARD === */}
+              <div id="print-area" style={{background:"#fff",borderRadius:16,border:\`1px solid \${C.border}\`,overflow:"hidden",boxShadow:"0 4px 24px #00000010"}}>
+
+                {/* Header */}
+                <div style={{background:\`linear-gradient(135deg,#2C1810,#5C3828)\`,padding:"20px 24px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div style={{display:"flex",alignItems:"center",gap:12}}>
+                    <div style={{width:44,height:44,borderRadius:12,background:"linear-gradient(135deg,#D4727A,#A84850)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:26}}>🍪</div>
+                    <div>
+                      <div style={{fontWeight:900,fontSize:20,color:"#fff"}}>Lala Cookies</div>
+                      <div style={{fontSize:12,color:"#ffffff66",marginTop:2}}>Horario Semanal de Personal</div>
+                    </div>
+                  </div>
+                  <div style={{textAlign:"right"}}>
+                    <div style={{fontSize:16,fontWeight:900,color:"#FDF0DC"}}>{selWeek.label}</div>
+                    <div style={{fontSize:11,color:"#ffffff55",marginTop:2}}>Generado {new Date().toLocaleDateString("es-CO")}</div>
+                  </div>
+                </div>
+
+                {/* Day headers */}
+                <div style={{display:"grid",gridTemplateColumns:"150px repeat(7,1fr)",background:"#FEF8F5",borderBottom:\`1px solid \${C.border}\`}}>
+                  <div style={{padding:"10px 14px",fontSize:10,fontWeight:700,color:C.muted}}>EMPLEADO</div>
+                  {DAYS.map((d,i)=>{
+                    const date=getDayDateForWeek(selWeek,i);
+                    const isDom=i===0;
+                    const isFest=date?isFestivo(date,legal.festivos||[]):false;
+                    const calDay=date?calData[dateKey(date)]:null;
+                    const intEmoji={fuerte:"🔥",normal:"😊",suave:"🧊",evento:"🎉",festivo:"🎊"}[calDay?.intensidad]||"";
+                    return (
+                      <div key={i} style={{padding:"10px 4px",textAlign:"center",borderLeft:\`1px solid \${C.border}\`,
+                        background:isDom||isFest?"#FDF0DC44":"transparent"}}>
+                        <div style={{fontSize:13,fontWeight:900,color:isDom||isFest?C.tan:C.choco}}>{d} {intEmoji}</div>
+                        {date&&<div style={{fontSize:10,color:C.muted,marginTop:1}}>{date.getDate()}/{date.getMonth()+1}</div>}
+                        {(isDom||isFest)&&<div style={{fontSize:8,color:C.tan,fontWeight:700,marginTop:2}}>+{legal.recargo_dominical_pct}%</div>}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Employee rows */}
+                {employees.map((emp,ri)=>{
+                  let totalH=0, totalPago=0;
+                  const cells = DAYS.map((_,dia)=>{
+                    const cell=selWeekData.find(c=>c.empId===emp.id&&c.dia===dia);
+                    const isWork=cell?.estado==="work";
+                    const isOff=cell?.estado==="off";
+                    const date=getDayDateForWeek(selWeek,dia);
+                    const isDom=dia===0;
+                    const isFest=date?isFestivo(date,legal.festivos||[]):false;
+                    let rec=null;
+                    if(isWork&&cell.entrada&&cell.salida&&date){
+                      try{ rec=calcRecargos(cell.entrada,cell.salida,date,legal,emp.salarioBase); totalH+=rec.totalH; totalPago+=rec.pago; }catch{}
+                    }
+                    const col=isDom||isFest?C.tan:C.green;
+                    const hasX=rec&&(rec.hXDia+rec.hXNoct+rec.hXDom+rec.hXDomNoct)>0.01;
+                    const hasN=rec&&(rec.hNoct+rec.hDomNoct)>0.01;
+                    return (
+                      <div key={dia} style={{borderLeft:\`1px solid \${C.border}\`,padding:"6px 4px",textAlign:"center",
+                        background:isWork?(isDom||isFest?"#FDF0DC44":C.greenPale+"55"):isOff?"#F5F5F5":"transparent",
+                        display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:2,minHeight:70}}>
+                        {isWork&&(
+                          <>
+                            <div style={{fontSize:16}}>{isDom||isFest?"🌟":hasX?"⚡":hasN?"🌙":"✅"}</div>
+                            {cell.entrada&&<div style={{fontSize:9,fontWeight:700,color:col}}>{cell.entrada}</div>}
+                            {cell.salida&&<div style={{fontSize:9,fontWeight:700,color:col}}>{cell.salida}</div>}
+                            {rec&&<div style={{fontSize:9,color:C.muted}}>{rec.totalH.toFixed(1)}h</div>}
+                            {rec&&<div style={{fontSize:9,fontWeight:900,color:col}}>{fmt(rec.pago)}</div>}
+                          </>
+                        )}
+                        {isOff&&<><div style={{fontSize:16}}>😴</div><div style={{fontSize:9,color:"#AAA"}}>Libre</div></>}
+                        {!isWork&&!isOff&&<div style={{fontSize:18,color:C.border}}>—</div>}
+                      </div>
+                    );
+                  });
+                  return (
+                    <div key={emp.id} style={{display:"grid",gridTemplateColumns:"150px repeat(7,1fr)",
+                      borderBottom:ri<employees.length-1?\`1px solid \${C.border}\`:"none"}}>
+                      <div style={{padding:"10px 12px",borderRight:\`1px solid \${C.border}\`,background:"#FEF8F5",
+                        display:"flex",flexDirection:"column",justifyContent:"center",gap:4}}>
+                        <div style={{display:"flex",alignItems:"center",gap:8}}>
+                          <div style={{width:28,height:28,borderRadius:7,background:emp.color+"22",border:\`2px solid \${emp.color}\`,
+                            display:"flex",alignItems:"center",justifyContent:"center",fontWeight:900,color:emp.color,fontSize:14,flexShrink:0}}>
+                            {emp.nombre[0]}
+                          </div>
+                          <div>
+                            <div style={{fontWeight:800,color:C.choco,fontSize:12,lineHeight:1.2}}>{emp.nombre.split(" ")[0]}</div>
+                            <div style={{fontSize:10,color:C.muted,lineHeight:1.2}}>{emp.nombre.split(" ").slice(1).join(" ")}</div>
+                          </div>
+                        </div>
+                        <div style={{fontSize:9,color:C.muted}}>{emp.cargo}</div>
+                        <div style={{fontSize:9,fontWeight:700,color:C.tan}}>{totalH.toFixed(1)}h · {fmt(totalPago)}</div>
+                      </div>
+                      {cells}
+                    </div>
+                  );
+                })}
+
+                {/* Footer totals */}
+                <div style={{background:\`linear-gradient(135deg,#2C1810,#5C3828)\`,padding:"14px 20px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div>
+                    <div style={{fontSize:10,color:"#ffffff55",fontWeight:700,letterSpacing:1}}>NÓMINA ESTIMADA SEMANA</div>
+                    <div style={{fontSize:26,fontWeight:900,color:"#FDF0DC"}}>
+                      {fmt(employees.reduce((acc,emp)=>{
+                        return acc+selWeekData.filter(c=>c.empId===emp.id&&c.estado==="work"&&c.entrada&&c.salida).reduce((a,c)=>{
+                          try{ const date=getDayDateForWeek(selWeek,c.dia); return a+calcRecargos(c.entrada,c.salida,date,legal,emp.salarioBase).pago; }catch{return a;}
+                        },0);
+                      },0))}
+                    </div>
+                  </div>
+                  <div style={{textAlign:"right"}}>
+                    <div style={{fontSize:10,color:"#ffffff55",fontWeight:700}}>TURNO OFICIAL</div>
+                    <div style={{fontSize:16,fontWeight:900,color:"#FDF0DC"}}>{legal.jornadaInicio||"11:00"} – {legal.jornadaFin||"19:00"}</div>
+                    <div style={{display:"flex",gap:10,marginTop:6,justifyContent:"flex-end",flexWrap:"wrap"}}>
+                      {[{e:"✅",l:"Ordinario"},{e:"🌟",l:"Dom/Festivo"},{e:"🌙",l:"Nocturno"},{e:"⚡",l:"Extra"},{e:"😴",l:"Libre"}].map(x=>(
+                        <div key={x.l} style={{fontSize:9,color:"#ffffff66",display:"flex",alignItems:"center",gap:3}}><span>{x.e}</span>{x.l}</div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{marginTop:12,background:C.panel,borderRadius:12,padding:"12px 16px",fontSize:12,color:C.muted}}>
+                💡 <strong style={{color:C.choco}}>Para guardar o compartir:</strong> toca «Imprimir / Guardar PDF» — en iPhone elige "Guardar como PDF", en Android elige "Guardar en PDF" o toma un screenshot de la vista completa.
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── TAB: QUINCENA ───────────────────────────────────────── */}
+      {tab==="quincena" && (
+        <div style={{display:"flex",flexDirection:"column",gap:14}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <div style={{fontWeight:700,color:C.choco,fontSize:15}}>Liquidación · {q.label}</div>
+            <Btn sm v="tan" onClick={handlePrint}>🖨️ Imprimir / PDF</Btn>
+          </div>
+
+          {/* === PRINTABLE QUINCENA === */}
+          <div id="print-area" style={{background:"#fff",borderRadius:16,border:\`1px solid \${C.border}\`,overflow:"hidden",boxShadow:"0 4px 24px #00000010"}}>
+
+            {/* Header */}
+            <div style={{background:\`linear-gradient(135deg,#2C1810,#5C3828)\`,padding:"20px 24px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+              <div style={{display:"flex",alignItems:"center",gap:12}}>
+                <div style={{width:44,height:44,borderRadius:12,background:"linear-gradient(135deg,#D4727A,#A84850)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:26}}>🍪</div>
+                <div>
+                  <div style={{fontWeight:900,fontSize:20,color:"#fff"}}>Lala Cookies</div>
+                  <div style={{fontSize:12,color:"#ffffff66"}}>Liquidación Quincenal</div>
+                </div>
+              </div>
+              <div style={{textAlign:"right"}}>
+                <div style={{fontSize:15,fontWeight:900,color:"#FDF0DC"}}>📅 {q.label}</div>
+                <div style={{fontSize:11,color:"#ffffff55",marginTop:2}}>Pago: {q.pago.getDate()} de {MONTHS[q.pago.getMonth()]}</div>
+                <div style={{fontSize:10,color:"#ffffff44",marginTop:1}}>{new Date().toLocaleDateString("es-CO")}</div>
+              </div>
+            </div>
+
+            {/* Employee cards */}
+            {employees.map((emp,i)=>{
+              const myWork=allWeekData.filter(c=>c.empId===emp.id&&c.estado==="work"&&c.entrada&&c.salida);
+              const acc={hOrd:0,hNoct:0,hDom:0,hDomNoct:0,hXDia:0,hXNoct:0,hXDom:0,hXDomNoct:0};
+              let totalPago=0, totalH=0;
+              myWork.forEach(c=>{
+                try{
+                  const r=calcRecargos(c.entrada,c.salida,new Date(),legal,emp.salarioBase);
+                  Object.keys(acc).forEach(k=>{if(r[k]!=null)acc[k]+=r[k];});
+                  totalPago+=r.pago; totalH+=r.totalH;
+                }catch{}
+              });
+              const vH=Math.round(emp.salarioBase/240);
+              const ROWS=[
+                {k:"hOrd",     e:"☀️", l:"Ordinario",           pct:0},
+                {k:"hNoct",    e:"🌙", l:"Nocturno",            pct:legal.recargo_nocturno_pct},
+                {k:"hDom",     e:"🌟", l:"Dominical/Festivo",   pct:legal.recargo_dominical_pct},
+                {k:"hDomNoct", e:"🌟🌙",l:"Dom. nocturno",      pct:legal.recargo_dominical_pct+legal.recargo_nocturno_pct},
+                {k:"hXDia",    e:"⚡", l:"Extra diurno",        pct:legal.recargo_extra_diurno_pct},
+                {k:"hXNoct",   e:"⚡🌙",l:"Extra nocturno",     pct:legal.recargo_extra_nocturno_pct},
+                {k:"hXDom",    e:"⚡🌟",l:"Extra dominical",    pct:legal.recargo_extra_dominical_pct},
+                {k:"hXDomNoct",e:"⚡🌟🌙",l:"Extra dom. noct.", pct:legal.recargo_extra_dom_noct_pct},
+              ].filter(r=>acc[r.k]>0.01);
+              return (
+                <div key={emp.id} style={{borderBottom:i<employees.length-1?\`1px solid \${C.border}\`:"none"}}>
+                  {/* Emp header */}
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"14px 20px",background:"#FEF8F5"}}>
+                    <div style={{display:"flex",gap:12,alignItems:"center"}}>
+                      <div style={{width:40,height:40,borderRadius:11,background:emp.color+"22",border:\`2px solid \${emp.color}\`,
+                        display:"flex",alignItems:"center",justifyContent:"center",fontWeight:900,color:emp.color,fontSize:20}}>
+                        {emp.nombre[0]}
+                      </div>
+                      <div>
+                        <div style={{fontWeight:900,color:C.choco,fontSize:15}}>{emp.nombre}</div>
+                        <div style={{fontSize:11,color:C.muted}}>{emp.cargo} · {myWork.length} turno{myWork.length!==1?"s":""} · {totalH.toFixed(1)}h</div>
+                      </div>
+                    </div>
+                    <div style={{textAlign:"right"}}>
+                      <div style={{fontSize:10,color:C.muted,fontWeight:700}}>A PAGAR</div>
+                      <div style={{fontSize:22,fontWeight:900,color:C.tan}}>{fmt(totalPago)}</div>
+                    </div>
+                  </div>
+                  {/* Detail rows */}
+                  {ROWS.length>0&&(
+                    <div style={{padding:"0 20px 14px"}}>
+                      {ROWS.map(r=>{
+                        const colMap={0:C.green,35:C.purple,75:C.tan,110:C.amber,25:C.amber,100:C.rose,150:C.red};
+                        const col=Object.entries(colMap).sort((a,b)=>Math.abs(b[0]-r.pct)-Math.abs(a[0]-r.pct))[0][1]||C.green;
+                        const pago=acc[r.k]*vH*(1+r.pct/100);
+                        return (
+                          <div key={r.k} style={{display:"flex",alignItems:"center",gap:10,padding:"7px 12px",
+                            background:C.panel,borderRadius:9,marginTop:6}}>
+                            <span style={{fontSize:14,flexShrink:0}}>{r.e}</span>
+                            <div style={{flex:1}}>
+                              <div style={{fontSize:12,fontWeight:700,color:col}}>{r.l}{r.pct>0?\` +\${r.pct}%\`:""}</div>
+                              <div style={{fontSize:10,color:C.muted}}>{acc[r.k].toFixed(1)}h × {fmt(vH*(1+r.pct/100))}/h</div>
+                            </div>
+                            <div style={{fontWeight:900,color:col,fontSize:14}}>{fmt(pago)}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {myWork.length===0&&<div style={{padding:"10px 20px 14px",fontSize:13,color:C.muted}}>Sin turnos registrados</div>}
+                </div>
+              );
+            })}
+
+            {/* Grand total */}
+            <div style={{background:\`linear-gradient(135deg,#2C1810,#5C3828)\`,padding:"16px 24px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+              <div style={{fontSize:11,color:"#ffffff55",fontWeight:700,letterSpacing:1}}>TOTAL A PAGAR ESTA QUINCENA</div>
+              <div style={{fontSize:28,fontWeight:900,color:"#FDF0DC"}}>
+                {fmt(employees.reduce((acc,emp)=>{
+                  const my=allWeekData.filter(c=>c.empId===emp.id&&c.estado==="work"&&c.entrada&&c.salida);
+                  let p=0; my.forEach(c=>{try{p+=calcRecargos(c.entrada,c.salida,new Date(),legal,emp.salarioBase).pago;}catch{}});
+                  return acc+p;
+                },0))}
+              </div>
+            </div>
+          </div>
+
+          <div style={{background:C.panel,borderRadius:12,padding:"12px 16px",fontSize:12,color:C.muted}}>
+            💡 <strong style={{color:C.choco}}>Para guardar o compartir:</strong> toca «Imprimir / PDF» y elige "Guardar como PDF" en las opciones de tu celular o computador.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── APP ──────────────────────────────────────────────────────────────────────
+const NAV=[
+  {id:"dashboard",icon:"🏠",label:"Inicio"},
+  {id:"schedule", icon:"📅",label:"Horario"},
+  {id:"calendar", icon:"🗓",label:"Calendario"},
+  {id:"employees",icon:"👥",label:"Personal"},
+  {id:"payroll",  icon:"💰",label:"Quincena"},
+  {id:"export",   icon:"📤",label:"Exportar"},
+  {id:"settings", icon:"⚖️",label:"Legal"},
+];
+
+function App() {
+  const [view,setView]=useState("schedule");
+  const [employees,setEmployees]=useState(()=>{
+    try{const s=localStorage.getItem("lala-backup");if(s){const d=JSON.parse(s);if(d.employees)return d.employees;}}catch{}
+    return defaultEmployees;
+  });
+  const [legal,setLegal]=useState(()=>{
+    try{const s=localStorage.getItem("lala-backup");if(s){const d=JSON.parse(s);if(d.legal)return d.legal;}}catch{}
+    return defaultLegal;
+  });
+  const [allWeekData,setAllWeekData]=useState(()=>{
+    try{const s=localStorage.getItem("lala-backup");if(s){const d=JSON.parse(s);if(d.allWeekData)return d.allWeekData;}}catch{}
+    return [];
+  });
+  const [weeks,setWeeks]=useState(()=>{
+    try{const s=localStorage.getItem("lala-backup");if(s){const d=JSON.parse(s);if(d.weeks)return d.weeks;}}catch{}
+    return [{id:"W1",label:"Semana 1",sunday:getSundayOf(new Date()).toISOString()}];
+  });
+  const [needs,setNeeds]=useState(()=>{
+    try{const s=localStorage.getItem("lala-backup");if(s){const d=JSON.parse(s);if(d.needs)return d.needs;}}catch{}
+    return defaultNeeds;
+  });
+  const [calData,setCalData]=useState(()=>{
+    try{const s=localStorage.getItem("lala-backup");if(s){const d=JSON.parse(s);if(d.calData)return d.calData;}}catch{}
+    return {};
+  });
+  // Auto-save every time data changes
+  useEffect(()=>{
+    try{
+      const data={employees,allWeekData,legal,needs,calData,weeks,_v:2,_ts:new Date().toISOString()};
+      localStorage.setItem("lala-backup", JSON.stringify(data));
+    }catch{}
+  },[employees,allWeekData,legal,needs,calData,weeks]);
+
+  const today=new Date();
+  const q=getQuincena(today);
+  return (
+    <div style={{minHeight:"100vh",background:C.bg,fontFamily:"-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",color:C.text}}>
+      <div style={{background:C.surface,borderBottom:\`1px solid \${C.border}\`,position:"sticky",top:0,zIndex:200,boxShadow:"0 2px 10px #00000008"}}>
+        <div style={{maxWidth:900,margin:"0 auto",padding:"0 12px",display:"flex",alignItems:"center",gap:0}}>
+          <div style={{paddingRight:12,paddingTop:10,paddingBottom:10,borderRight:\`1px solid \${C.border}\`,marginRight:4,flexShrink:0}}>
+            <div style={{display:"flex",alignItems:"center",gap:8}}>
+              <div style={{width:30,height:30,borderRadius:8,background:\`linear-gradient(135deg,\${C.rose},\${C.roseDeep})\`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:16}}>🍪</div>
+              <div><div style={{fontWeight:900,fontSize:13,color:C.choco,lineHeight:1}}>Lala Cookies</div>
+                <div style={{fontSize:8,color:C.muted,fontWeight:700,letterSpacing:1}}>PERSONAL</div></div>
+            </div>
+          </div>
+          <nav style={{display:"flex",gap:0,flex:1,overflowX:"auto"}}>
+            {NAV.map(n=>{const active=view===n.id;return(
+              <button key={n.id} onClick={()=>setView(n.id)} style={{padding:"10px 8px",border:"none",background:"transparent",cursor:"pointer",
+                fontFamily:"inherit",fontWeight:active?900:600,fontSize:11,color:active?C.rose:C.muted,flexShrink:0,
+                borderBottom:\`3px solid \${active?C.rose:"transparent"}\`,transition:"all .15s",textAlign:"center"}}>
+                <div style={{fontSize:14,marginBottom:1}}>{n.icon}</div><div>{n.label}</div>
+              </button>
+            );})}
+          </nav>
+          <div style={{paddingLeft:10,borderLeft:\`1px solid \${C.border}\`,flexShrink:0}}>
+            <div style={{fontSize:8,color:C.muted,fontWeight:700}}>PAGO</div>
+            <div style={{fontSize:10,fontWeight:900,color:C.choco}}>{q.pago.getDate()}/{q.pago.getMonth()+1}</div>
+          </div>
+        </div>
+      </div>
+      <div style={{maxWidth:900,margin:"0 auto",padding:"16px 12px 40px"}}>
+        {view==="dashboard" &&<Dashboard employees={employees} allWeekData={allWeekData} legal={legal} today={today} setView={setView} calData={calData}/>}
+        {view==="schedule"  &&<ScheduleView employees={employees} legal={legal} allWeekData={allWeekData} setAllWeekData={setAllWeekData} needs={needs} setNeeds={setNeeds} calData={calData} weeks={weeks} setWeeks={setWeeks}/>}
+        {view==="calendar"  &&<CalendarioView calData={calData} setCalData={setCalData} needs={needs} setNeeds={setNeeds} legal={legal} setLegal={setLegal}/>}
+        {view==="employees" &&<Employees employees={employees} setEmployees={setEmployees} legal={legal}/>}
+        {view==="payroll"   &&<Quincena employees={employees} allWeekData={allWeekData} legal={legal} today={today}/>}
+        {view==="export"    &&<ExportView employees={employees} allWeekData={allWeekData} legal={legal} needs={needs} calData={calData} setEmployees={setEmployees} setAllWeekData={setAllWeekData} setLegal={setLegal} setNeeds={setNeeds} setCalData={setCalData} weeks={weeks}/>}
+        {view==="settings"  &&<Settings legal={legal} setLegal={setLegal}/>}
+      </div>
+    </div>
+  );
+}
+`;
+    const compiled = Babel.transform(jsxSource, { presets:['react'], filename:'app.jsx' }).code;
+    const fn = new Function('React','useState','useMemo','useEffect','ReactDOM', compiled + '\nreturn App;');
+    const App = fn(React, React.useState, React.useMemo, React.useEffect, ReactDOM);
+    ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+  </script>
+</body>
+</html>
